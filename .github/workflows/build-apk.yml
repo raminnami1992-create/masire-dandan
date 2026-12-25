@@ -1,4 +1,4 @@
-name: Build Masire Dandan APK
+name: Build Masire Dandan APK 8.6.1
 
 on:
   workflow_dispatch:
@@ -15,39 +15,59 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      PROJECT_DIR: ${{ runner.temp }}/masire-dandan-source
+      PROJECT_DIR: ${{ github.workspace }}/.build/masire-dandan-source
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract corrected source archive
+      - name: Extract and verify version 8.6.1 source
         shell: bash
         run: |
           set -euo pipefail
           ARCHIVE="$GITHUB_WORKSPACE/MasireDandan_SOURCE_v8.6.1_FIXED.zip"
-          test -s "$ARCHIVE" || { echo "Corrected source archive not found: $ARCHIVE" >&2; exit 1; }
+          test -s "$ARCHIVE" || {
+            echo "Missing source archive: $ARCHIVE" >&2
+            exit 1
+          }
           rm -rf "$PROJECT_DIR"
           mkdir -p "$PROJECT_DIR"
           unzip -q "$ARCHIVE" -d "$PROJECT_DIR"
-          for file in pubspec.yaml lib/main.dart lib/services/database.dart tool/prepare_android.sh tool/android/app_build.gradle tool/android/AndroidManifest.xml; do
-            test -s "$PROJECT_DIR/$file" || { echo "Missing source file: $file" >&2; exit 1; }
-          done
-          echo "Source extracted to $PROJECT_DIR"
 
-      - name: Setup Java 17
+          for file in \
+            pubspec.yaml \
+            lib/main.dart \
+            lib/services/database.dart \
+            tool/prepare_android.sh \
+            tool/android/app_build.gradle \
+            tool/android/AndroidManifest.xml; do
+            test -s "$PROJECT_DIR/$file" || {
+              echo "Required source file is missing: $file" >&2
+              exit 1
+            }
+          done
+
+          grep -Eq '^version:[[:space:]]*8\.6\.1\+87[[:space:]]*$' "$PROJECT_DIR/pubspec.yaml" || {
+            echo "The ZIP does not contain the expected app version 8.6.1+87." >&2
+            grep '^version:' "$PROJECT_DIR/pubspec.yaml" || true
+            exit 1
+          }
+          echo "Verified source version 8.6.1+87."
+
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Flutter stable
+      - name: Set up Flutter stable
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      - name: Setup Android SDK
+      # The obsolete Android SDK 'tools' package is intentionally not requested.
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
@@ -61,16 +81,23 @@ jobs:
           test -d "$ANDROID_HOME/platforms/android-36"
           test -d "$ANDROID_HOME/build-tools/36.0.0"
 
-      - name: Show toolchain versions
+      - name: Show build tool versions
+        shell: bash
         run: |
           flutter --version
           java -version
+          sdkmanager --list_installed
+
+      - name: Generate a clean Android embedding v2 project
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: bash tool/prepare_android.sh
 
       - name: Resolve Flutter dependencies
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter pub get
 
-      - name: Verify sqflite dependency is resolved
+      - name: Verify Android database plugin dependency
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
@@ -78,56 +105,91 @@ jobs:
           python3 - <<'PYCODE'
           import json
           from pathlib import Path
-          p = Path('.flutter-plugins-dependencies')
-          if not p.is_file():
-              raise SystemExit('Flutter did not generate .flutter-plugins-dependencies')
-          data = json.loads(p.read_text())
-          plugins = data.get('plugins', {}).get('android', [])
-          names = {item.get('name') for item in plugins}
-          print('Resolved Android plugins:', ', '.join(sorted(n for n in names if n)))
-          if 'sqflite' not in names:
-              raise SystemExit('sqflite is not listed as an Android plugin; refusing to build a broken APK')
+
+          metadata = Path('.flutter-plugins-dependencies')
+          if not metadata.is_file():
+              raise SystemExit('Flutter did not create .flutter-plugins-dependencies')
+
+          data = json.loads(metadata.read_text(encoding='utf-8'))
+          android_plugins = data.get('plugins', {}).get('android', [])
+          names = {item.get('name', '') for item in android_plugins}
+          print('Android plugins:', ', '.join(sorted(name for name in names if name)))
+
+          if not names.intersection({'sqflite', 'sqflite_android'}):
+              raise SystemExit('No sqflite Android implementation was resolved; refusing to build.')
           PYCODE
 
-      - name: Generate Android embedding v2 project
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: bash tool/prepare_android.sh
-
-      - name: Verify Android embedding v2 and manifest
+      - name: Verify Android embedding and manifest
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
-          test -f android/app/src/main/AndroidManifest.xml
-          grep -q 'flutterEmbedding" android:value="2"' android/app/src/main/AndroidManifest.xml
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          test -s "$MANIFEST"
+          grep -q 'android:name="flutterEmbedding" android:value="2"' "$MANIFEST"
+
           ACTIVITY="$(find android/app/src/main -type f \( -name MainActivity.kt -o -name MainActivity.java \) -print -quit)"
           test -n "$ACTIVITY"
           grep -q 'FlutterActivity' "$ACTIVITY"
-          ! grep -Eq 'io\.flutter\.app\.|PluginRegistry\.Registrar' "$ACTIVITY"
-          echo "Using Flutter embedding v2 activity: $ACTIVITY"
+          if grep -Eq 'io\.flutter\.app\.|PluginRegistry\.Registrar' "$ACTIVITY"; then
+            echo "Legacy Flutter Android embedding found in $ACTIVITY" >&2
+            exit 1
+          fi
+          echo "Android embedding v2 verified: $ACTIVITY"
 
-      - name: Raise file_picker Android compile SDK to 36
+      - name: Set file_picker Android compile SDK to 36 when required
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PYCODE'
-          from pathlib import Path
+          import json
           import re
-          root = Path.home() / '.pub-cache' / 'hosted' / 'pub.dev'
-          candidates = list(root.glob('file_picker-*/android/build.gradle')) + list(root.glob('file_picker-*/android/build.gradle.kts'))
-          if not candidates:
-              raise SystemExit('Could not locate file_picker Android Gradle file in Pub cache')
-          for path in candidates:
-              text = path.read_text()
-              updated = re.sub(r'(compileSdkVersion\s+|compileSdk\s*[= ]\s*)34\b', r'\g<1>36', text)
-              if updated == text and not re.search(r'compileSdk(?:Version)?\s*[= ]?\s*3[6-9]', text):
-                  raise SystemExit(f'Could not safely update compileSdk in {path}')
-              if updated != text:
-                  path.write_text(updated)
-                  print(f'Updated {path} to compileSdk 36')
-              else:
-                  print(f'{path} already targets compileSdk 36 or newer')
+          from pathlib import Path
+
+          metadata = Path('.flutter-plugins-dependencies')
+          data = json.loads(metadata.read_text(encoding='utf-8'))
+          plugins = data.get('plugins', {}).get('android', [])
+          matches = [item for item in plugins if item.get('name') == 'file_picker']
+          if not matches:
+              raise SystemExit('file_picker Android plugin was not found in Flutter plugin metadata')
+
+          plugin_path = Path(matches[0]['path'])
+          gradle_files = [
+              plugin_path / 'android' / 'build.gradle',
+              plugin_path / 'android' / 'build.gradle.kts'
+          ]
+          gradle_file = next((path for path in gradle_files if path.is_file()), None)
+          if gradle_file is None:
+              raise SystemExit(f'file_picker Android Gradle file not found under {plugin_path}')
+
+          source = gradle_file.read_text(encoding='utf-8')
+          patterns = [
+              re.compile(r'(?m)^(\s*compileSdkVersion\s+)(\d+)\b'),
+              re.compile(r'(?m)^(\s*compileSdk\s*=\s*)(\d+)\b'),
+          ]
+          changed = False
+          found_numeric_sdk = False
+
+          for pattern in patterns:
+              def replace(match):
+                  sdk = match.group(2)
+                  return match.group(1) + ('36' if int(sdk) < 36 else sdk)
+
+              updated, count = pattern.subn(replace, source)
+              if count:
+                  found_numeric_sdk = True
+                  changed = changed or updated != source
+                  source = updated
+
+          if not found_numeric_sdk:
+              raise SystemExit(f'Could not identify a numeric compileSdk setting safely in {gradle_file}')
+
+          if changed:
+              gradle_file.write_text(source, encoding='utf-8')
+              print(f'Raised file_picker compileSdk to 36: {gradle_file}')
+          else:
+              print(f'file_picker compileSdk is already 36 or newer: {gradle_file}')
           PYCODE
 
       - name: Analyze Dart source
@@ -144,33 +206,32 @@ jobs:
           GRADLE_OPTS: -Dorg.gradle.vfs.watch=false
         run: flutter build apk --release --no-pub
 
-      - name: Verify sqflite is packaged and registered
+      - name: Verify sqflite plugin registration
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          REGISTRANT="android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java"
+          test -s "$REGISTRANT" || {
+            echo "Flutter did not generate $REGISTRANT" >&2
+            find android/app/src/main -maxdepth 8 -type f -print
+            exit 1
+          }
+          grep -q 'SqflitePlugin' "$REGISTRANT" || {
+            echo "SqflitePlugin is missing from GeneratedPluginRegistrant.java" >&2
+            cat "$REGISTRANT"
+            exit 1
+          }
+          echo "Verified SqflitePlugin registration in $REGISTRANT"
+
+      - name: Verify APK signature and output
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
           APK="build/app/outputs/flutter-apk/app-release.apk"
           test -s "$APK"
-          REGISTRANT="$(find build -type f -name GeneratedPluginRegistrant.java -print -quit)"
-          if [ -z "$REGISTRANT" ]; then
-            echo 'Flutter GeneratedPluginRegistrant.java was not generated.' >&2
-            find build/app -type f | head -80
-            exit 1
-          fi
-          if ! grep -q 'SqflitePlugin' "$REGISTRANT"; then
-            echo 'sqflite is missing from GeneratedPluginRegistrant.java.' >&2
-            cat "$REGISTRANT"
-            exit 1
-          fi
-          echo "sqflite is registered in $REGISTRANT"
-
-      - name: Verify APK signature
-        working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          APK="build/app/outputs/flutter-apk/app-release.apk"
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           test -n "$APKSIGNER"
           "$APKSIGNER" verify --verbose "$APK"
           ls -lh "$APK"
