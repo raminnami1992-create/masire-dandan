@@ -68,7 +68,7 @@ jobs:
 
           echo "Version 7 source found: $SOURCE_DIR"
 
-          # کپی سورس بدون بازنویسی Workflow مخزن
+          # کپی سورس بدون جایگزین کردن Workflow مخزن
           rsync -a --exclude='.github' "$SOURCE_DIR"/ ./
 
           # بررسی فایل‌های ضروری
@@ -83,12 +83,12 @@ jobs:
 
           echo "Version 7 source extracted and verified."
 
-      # 3. نصب Java 17
-      - name: Setup Java 17
+      # 3. نصب Java 21 برای رفع خطای Android Lint
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       # 4. نصب Flutter
       - name: Setup Flutter stable
@@ -104,9 +104,20 @@ jobs:
           dart --version
           java -version
 
-      # 6. ساخت پروژه استاندارد Android و embedding نسخه ۲
+      # 6. ساخت پروژه استاندارد Android
       - name: Generate Android project
-        run: bash tool/prepare_android.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          bash tool/prepare_android.sh
+
+          test -s android/app/build.gradle
+
+          # فایل Kotlin تولیدشده اضافی است؛ تنظیم سفارشی ما Groovy است.
+          rm -f android/app/build.gradle.kts
+
+          echo "Android project generated."
 
       # 7. بررسی تنظیمات Android
       - name: Verify Android configuration
@@ -117,7 +128,10 @@ jobs:
           MANIFEST="android/app/src/main/AndroidManifest.xml"
 
           test -s "$MANIFEST"
+
           grep -q 'flutterEmbedding" android:value="2"' "$MANIFEST"
+
+          grep -q 'android.permission.INTERNET' "$MANIFEST"
 
           ACTIVITY="$(find android/app/src/main -type f \
             \( -name MainActivity.kt -o -name MainActivity.java \) \
@@ -135,9 +149,9 @@ jobs:
             exit 1
           fi
 
-          echo "Android embedding v2 verified."
+          echo "Android configuration verified."
 
-      # 8. کش Gradle برای کاهش خطاهای دانلود
+      # 8. کش Gradle
       - name: Cache Gradle
         uses: actions/cache@v4
         with:
@@ -148,7 +162,7 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      # 9. دریافت وابستگی‌های Flutter با تلاش مجدد
+      # 9. دریافت وابستگی‌های Flutter
       - name: Install Flutter dependencies
         shell: bash
         run: |
@@ -163,7 +177,7 @@ jobs:
             fi
 
             if [ "$attempt" -lt 3 ]; then
-              echo "Dependency download failed. Retrying in 15 seconds..."
+              echo "Retrying in 15 seconds..."
               sleep 15
             fi
           done
@@ -179,30 +193,19 @@ jobs:
       - name: Run unit tests
         run: flutter test --no-pub
 
-      # 12. ساخت APK نسخه Release با تلاش مجدد
+      # 12. ساخت APK نسخه Release
       - name: Build release APK
         shell: bash
+        env:
+          GRADLE_OPTS: -Dorg.gradle.vfs.watch=false
         run: |
           set -euo pipefail
 
-          for attempt in 1 2 3; do
-            echo "APK build attempt $attempt of 3"
+          flutter build apk --release --no-pub
 
-            if flutter build apk --release --no-pub; then
-              echo "APK build completed."
-              exit 0
-            fi
+          echo "APK build completed."
 
-            if [ "$attempt" -lt 3 ]; then
-              echo "Build failed. Retrying in 20 seconds..."
-              sleep 20
-            fi
-          done
-
-          echo "ERROR: APK build failed after 3 attempts."
-          exit 1
-
-      # 13. بررسی وجود و امضای APK
+      # 13. بررسی APK
       - name: Verify APK
         shell: bash
         run: |
