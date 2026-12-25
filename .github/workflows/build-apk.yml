@@ -1,4 +1,3 @@
-
 name: Build Masire Dandan APK
 
 on:
@@ -14,220 +13,172 @@ jobs:
   build:
     name: Build Android Release APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      PROJECT_DIR: ${{ runner.temp }}/masire-dandan-source
 
     steps:
-      # 1. دریافت مخزن
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. بررسی و استخراج سورس نسخه 8.6
-      - name: Verify and extract source
+      - name: Extract corrected source archive
         shell: bash
         run: |
           set -euo pipefail
-
-          ZIP="MasireDandan_SOURCE_v8.6.zip"
-          PROJECT_DIR="$RUNNER_TEMP/masire-dandan-source"
-
-          if [ ! -s "$ZIP" ]; then
-            echo "ERROR: Source archive not found: $ZIP"
-            ls -lah
-            exit 1
-          fi
-
-          unzip -t "$ZIP"
+          ARCHIVE="$GITHUB_WORKSPACE/MasireDandan_SOURCE_v8.6.1_FIXED.zip"
+          test -s "$ARCHIVE" || { echo "Corrected source archive not found: $ARCHIVE" >&2; exit 1; }
           rm -rf "$PROJECT_DIR"
           mkdir -p "$PROJECT_DIR"
-          unzip -oq "$ZIP" -d "$PROJECT_DIR"
+          unzip -q "$ARCHIVE" -d "$PROJECT_DIR"
+          for file in pubspec.yaml lib/main.dart lib/services/database.dart tool/prepare_android.sh tool/android/app_build.gradle tool/android/AndroidManifest.xml; do
+            test -s "$PROJECT_DIR/$file" || { echo "Missing source file: $file" >&2; exit 1; }
+          done
+          echo "Source extracted to $PROJECT_DIR"
 
-          test -s "$PROJECT_DIR/pubspec.yaml"
-          test -s "$PROJECT_DIR/lib/main.dart"
-          test -s "$PROJECT_DIR/tool/prepare_android.sh"
-          test -s "$PROJECT_DIR/tool/android/app_build.gradle"
-          test -s "$PROJECT_DIR/tool/android/AndroidManifest.xml"
-
-          echo "Source archive verified successfully."
-
-      # 3. نصب Java 17
-      - name: Setup Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # 4. نصب Flutter
-      - name: Setup Flutter
+      - name: Setup Flutter stable
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      - name: Check Flutter
-        run: flutter --version
-
-      # 5. نصب Android SDK
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
 
-      # 6. نصب SDK نسخه 36
       - name: Install Android SDK 36
         shell: bash
         run: |
           set -euo pipefail
-
           sdkmanager "platforms;android-36" "build-tools;36.0.0"
-
           yes | sdkmanager --licenses >/dev/null || true
-
           test -d "$ANDROID_HOME/platforms/android-36"
           test -d "$ANDROID_HOME/build-tools/36.0.0"
 
-          echo "Android SDK 36 installed successfully."
-
-      # 7. دریافت وابستگی‌های Flutter
-      - name: Install Flutter dependencies
-        working-directory: ${{ runner.temp }}/masire-dandan-source
+      - name: Show toolchain versions
         run: |
-          set -euo pipefail
-          flutter pub get
+          flutter --version
+          java -version
 
-      # 8. ساخت پروژه Android
-      - name: Prepare Android project
-        working-directory: ${{ runner.temp }}/masire-dandan-source
-        run: |
-          set -euo pipefail
+      - name: Resolve Flutter dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter pub get
 
-          bash tool/prepare_android.sh
-
-          test -s android/app/build.gradle
-
-          # جلوگیری از تداخل فایل Gradle قدیمی و جدید
-          rm -f android/app/build.gradle.kts
-
-      # 9. اصلاح compileSdk برنامه و افزونه file_picker
-      - name: Fix Android compileSdk
-        working-directory: ${{ runner.temp }}/masire-dandan-source
+      - name: Verify sqflite dependency is resolved
+        working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
-
-          python3 - <<'PY'
-          import re
+          python3 - <<'PYCODE'
+          import json
           from pathlib import Path
+          p = Path('.flutter-plugins-dependencies')
+          if not p.is_file():
+              raise SystemExit('Flutter did not generate .flutter-plugins-dependencies')
+          data = json.loads(p.read_text())
+          plugins = data.get('plugins', {}).get('android', [])
+          names = {item.get('name') for item in plugins}
+          print('Resolved Android plugins:', ', '.join(sorted(n for n in names if n)))
+          if 'sqflite' not in names:
+              raise SystemExit('sqflite is not listed as an Android plugin; refusing to build a broken APK')
+          PYCODE
 
-          def patch_gradle(path):
-              text = path.read_text(encoding="utf-8")
+      - name: Generate Android embedding v2 project
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: bash tool/prepare_android.sh
 
-              pattern = re.compile(
-                  r'^(\s*compileSdk(?:Version)?\s*(?:=\s*)?)'
-                  r'(?:flutter\.compileSdkVersion|\d+)'
-                  r'(\s*(?://.*)?)$',
-                  re.MULTILINE
-              )
-
-              updated, count = pattern.subn(
-                  lambda m: m.group(1) + "36" + m.group(2),
-                  text
-              )
-
-              if count == 0:
-                  raise RuntimeError(
-                      f"Could not find compileSdk declaration in {path}"
-                  )
-
-              path.write_text(updated, encoding="utf-8")
-              print(f"Patched compileSdk to 36: {path}")
-
-          # اصلاح Gradle خود برنامه
-          app_gradle = Path("android/app/build.gradle")
-          if not app_gradle.is_file():
-              raise FileNotFoundError(app_gradle)
-
-          patch_gradle(app_gradle)
-
-          # پیدا کردن Gradle واقعی افزونه file_picker در Pub Cache
-          cache = Path.home() / ".pub-cache" / "hosted"
-
-          plugin_gradles = [
-              p for p in cache.rglob("build.gradle*")
-              if p.parent.name == "android"
-              and p.parent.parent.name.startswith("file_picker-")
-              and p.name in ("build.gradle", "build.gradle.kts")
-          ]
-
-          if not plugin_gradles:
-              raise RuntimeError(
-                  "file_picker Android Gradle file was not found."
-              )
-
-          for gradle_file in sorted(plugin_gradles):
-              patch_gradle(gradle_file)
-
-          print("All required Gradle files patched.")
-          PY
-
-      # 10. بررسی اصلاحات SDK
-      - name: Verify Android configuration
-        working-directory: ${{ runner.temp }}/masire-dandan-source
+      - name: Verify Android embedding v2 and manifest
+        working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
+          test -f android/app/src/main/AndroidManifest.xml
+          grep -q 'flutterEmbedding" android:value="2"' android/app/src/main/AndroidManifest.xml
+          ACTIVITY="$(find android/app/src/main -type f \( -name MainActivity.kt -o -name MainActivity.java \) -print -quit)"
+          test -n "$ACTIVITY"
+          grep -q 'FlutterActivity' "$ACTIVITY"
+          ! grep -Eq 'io\.flutter\.app\.|PluginRegistry\.Registrar' "$ACTIVITY"
+          echo "Using Flutter embedding v2 activity: $ACTIVITY"
 
-          echo "Application Gradle configuration:"
-          grep -nE 'compileSdk|compileSdkVersion' android/app/build.gradle
-
-          grep -qE 'compileSdk(Version)?[[:space:]]*=?[[:space:]]*36([[:space:]]|$)' \
-            android/app/build.gradle
-
-          echo "Android configuration verified."
-
-      # 11. بررسی کد Dart
-      - name: Analyze Flutter source
-        working-directory: ${{ runner.temp }}/masire-dandan-source
+      - name: Raise file_picker Android compile SDK to 36
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
-          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+          set -euo pipefail
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import re
+          root = Path.home() / '.pub-cache' / 'hosted' / 'pub.dev'
+          candidates = list(root.glob('file_picker-*/android/build.gradle')) + list(root.glob('file_picker-*/android/build.gradle.kts'))
+          if not candidates:
+              raise SystemExit('Could not locate file_picker Android Gradle file in Pub cache')
+          for path in candidates:
+              text = path.read_text()
+              updated = re.sub(r'(compileSdkVersion\s+|compileSdk\s*[= ]\s*)34\b', r'\g<1>36', text)
+              if updated == text and not re.search(r'compileSdk(?:Version)?\s*[= ]?\s*3[6-9]', text):
+                  raise SystemExit(f'Could not safely update compileSdk in {path}')
+              if updated != text:
+                  path.write_text(updated)
+                  print(f'Updated {path} to compileSdk 36')
+              else:
+                  print(f'{path} already targets compileSdk 36 or newer')
+          PYCODE
 
-      # 12. ساخت APK نسخه Release
+      - name: Analyze Dart source
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+
+      - name: Run unit tests
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter test --no-pub
+
       - name: Build release APK
-        working-directory: ${{ runner.temp }}/masire-dandan-source
-        run: |
-          set -euo pipefail
-          flutter build apk --release --no-pub
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          GRADLE_OPTS: -Dorg.gradle.vfs.watch=false
+        run: flutter build apk --release --no-pub
 
-      # 13. بررسی فایل APK و امضای آن
-      - name: Verify APK
-        working-directory: ${{ runner.temp }}/masire-dandan-source
+      - name: Verify sqflite is packaged and registered
+        working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
-
           APK="build/app/outputs/flutter-apk/app-release.apk"
-
-          if [ ! -s "$APK" ]; then
-            echo "ERROR: APK file was not generated."
+          test -s "$APK"
+          REGISTRANT="$(find build -type f -name GeneratedPluginRegistrant.java -print -quit)"
+          if [ -z "$REGISTRANT" ]; then
+            echo 'Flutter GeneratedPluginRegistrant.java was not generated.' >&2
+            find build/app -type f | head -80
             exit 1
           fi
-
-          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-
-          if [ ! -x "$APKSIGNER" ]; then
-            echo "ERROR: apksigner not found."
+          if ! grep -q 'SqflitePlugin' "$REGISTRANT"; then
+            echo 'sqflite is missing from GeneratedPluginRegistrant.java.' >&2
+            cat "$REGISTRANT"
             exit 1
           fi
+          echo "sqflite is registered in $REGISTRANT"
 
-          "$APKSIGNER" verify --verbose --print-certs "$APK"
-
-          echo "APK verification completed."
+      - name: Verify APK signature
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify --verbose "$APK"
           ls -lh "$APK"
 
-      # 14. ذخیره APK در بخش Artifacts گیت‌هاب
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MasireDandan-v8.6-APK
-          path: ${{ runner.temp }}/masire-dandan-source/build/app/outputs/flutter-apk/app-release.apk
+          name: MasireDandan-v8.6.1-Release-APK
+          path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
