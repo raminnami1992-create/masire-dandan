@@ -103,39 +103,81 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ -f android/build.gradle ]; then
-            cat >> android/build.gradle <<'EOF'
+          if [ -f android/build.gradle.kts ]; then
+            cat >> android/build.gradle.kts <<'EOF'
 
           subprojects {
-              afterEvaluate { project ->
-                  def androidExtension = project.extensions.findByName("android")
+              plugins.withId("com.android.application") {
+                  val androidExtension = extensions.findByName("android")
                   if (androidExtension != null) {
-                      def method = androidExtension.class.methods.find {
+                      val setter = androidExtension.javaClass.methods.firstOrNull {
                           (it.name == "setCompileSdk" ||
-                           it.name == "compileSdkVersion") &&
+                           it.name == "setCompileSdkVersion") &&
                           it.parameterCount == 1
                       }
-                      if (method != null) {
-                          method.invoke(androidExtension, 36)
+                      if (setter != null) {
+                          setter.invoke(androidExtension, 36)
+                      } else {
+                          throw GradleException(
+                              "Cannot configure compileSdk for application module"
+                          )
+                      }
+                  }
+              }
+
+              plugins.withId("com.android.library") {
+                  val androidExtension = extensions.findByName("android")
+                  if (androidExtension != null) {
+                      val setter = androidExtension.javaClass.methods.firstOrNull {
+                          (it.name == "setCompileSdk" ||
+                           it.name == "setCompileSdkVersion") &&
+                          it.parameterCount == 1
+                      }
+                      if (setter != null) {
+                          setter.invoke(androidExtension, 36)
+                      } else {
+                          throw GradleException(
+                              "Cannot configure compileSdk for library module"
+                          )
                       }
                   }
               }
           }
           EOF
 
-          elif [ -f android/build.gradle.kts ]; then
-            cat >> android/build.gradle.kts <<'EOF'
+          elif [ -f android/build.gradle ]; then
+            cat >> android/build.gradle <<'EOF'
 
           subprojects {
-              afterEvaluate {
-                  val androidExtension = extensions.findByName("android")
-                  if (androidExtension != null) {
-                      val method = androidExtension.javaClass.methods.firstOrNull {
-                          (it.name == "setCompileSdk" ||
-                           it.name == "compileSdkVersion") &&
-                          it.parameterCount == 1
-                      }
-                      method?.invoke(androidExtension, 36)
+              plugins.withId("com.android.application") {
+                  def androidExtension = extensions.findByName("android")
+                  def setter = androidExtension?.class?.methods?.find {
+                      (it.name == "setCompileSdk" ||
+                       it.name == "setCompileSdkVersion") &&
+                      it.parameterCount == 1
+                  }
+                  if (setter != null) {
+                      setter.invoke(androidExtension, 36)
+                  } else {
+                      throw new GradleException(
+                          "Cannot configure application compileSdk"
+                      )
+                  }
+              }
+
+              plugins.withId("com.android.library") {
+                  def androidExtension = extensions.findByName("android")
+                  def setter = androidExtension?.class?.methods?.find {
+                      (it.name == "setCompileSdk" ||
+                       it.name == "setCompileSdkVersion") &&
+                      it.parameterCount == 1
+                  }
+                  if (setter != null) {
+                      setter.invoke(androidExtension, 36)
+                  } else {
+                      throw new GradleException(
+                          "Cannot configure library compileSdk"
+                      )
                   }
               }
           }
@@ -147,7 +189,7 @@ jobs:
             exit 1
           fi
 
-          echo "Android SDK configuration added."
+          echo "Android SDK 36 configuration added."
 
       - name: Verify Android configuration
         run: |
