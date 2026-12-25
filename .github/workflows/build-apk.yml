@@ -4,7 +4,8 @@ name: Build Masire Dandan APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -12,17 +13,32 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify and extract final source archive
+      - name: Verify and extract source ZIP
         run: |
           set -euo pipefail
+
           ZIP="MasireDandan_FINAL_SOURCE.zip"
-          test -f "$ZIP"
+
+          echo "Checking source archive..."
+          ls -lah
+
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: Source ZIP not found: $ZIP"
+            echo "ZIP files available:"
+            find . -maxdepth 2 -iname "*.zip"
+            exit 1
+          fi
+
           unzip -t "$ZIP"
           unzip -oq "$ZIP" -d .
+
+          test -f pubspec.yaml
+          test -f tool/prepare_android.sh
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -43,7 +59,7 @@ jobs:
         run: bash tool/prepare_android.sh
 
       - name: Analyze source
-        run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+        run: flutter analyze --no-pub --no-fatal-infos
 
       - name: Run tests
         run: flutter test --no-pub
@@ -54,10 +70,13 @@ jobs:
       - name: Verify APK signature
         run: |
           set -euo pipefail
+
           APK="build/app/outputs/flutter-apk/app-release.apk"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+
           test -n "$APKSIGNER"
           test -f "$APK"
+
           "$APKSIGNER" verify --verbose --print-certs "$APK"
 
       - name: Upload APK
