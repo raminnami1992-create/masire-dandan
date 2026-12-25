@@ -45,11 +45,17 @@ jobs:
       - name: Run tests
         run: flutter test --no-pub
 
-      - name: Build signed APK
+      - name: Build APK
         run: flutter build apk --release --no-pub
 
       - name: Verify APK signature
-        run: apksigner verify --verbose --print-certs build/app/outputs/flutter-apk/app-release.apk
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "apksigner not found in Android SDK Build Tools"
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose --print-certs build/app/outputs/flutter-apk/app-release.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
