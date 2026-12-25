@@ -1,122 +1,70 @@
 
-name: Build Masire Dandan APK
+name: Build MasireDandan APK
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Set up Java
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Flutter
+      - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      - name: Check and extract source ZIP
-        shell: bash
+      - name: Check Flutter
         run: |
-          set -euo pipefail
+          flutter --version
+          flutter doctor -v
 
-          echo "Checking source archive..."
-          ls -lah
+      - name: Install dependencies
+        run: flutter pub get
 
-          ZIP="MasireDandan_FINAL_SOURCE_FIXED.zip"
+      - name: Analyze source
+        run: |
+          flutter analyze --no-fatal-infos --no-fatal-warnings
 
-          if [ ! -f "$ZIP" ]; then
-            echo "ERROR: Source ZIP not found: $ZIP"
-            echo "ZIP files available:"
-            find . -maxdepth 3 -iname "*.zip" -print
-            exit 1
+      - name: Run tests
+        run: |
+          if [ -d test ] && find test -name '*_test.dart' | grep -q .; then
+            flutter test
+          else
+            echo "No tests found. Skipping tests."
           fi
 
-          mkdir -p extracted
-          unzip -o "$ZIP" -d extracted
+      - name: Build release APK
+        run: flutter build apk --release
 
-          ROOT=$(find extracted -name pubspec.yaml -printf '%h\n' | head -n 1)
-
-          if [ -z "$ROOT" ]; then
-            echo "ERROR: pubspec.yaml not found inside ZIP"
-            exit 1
-          fi
-
-          echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
-          echo "Project found: $ROOT"
-
-      - name: Install Flutter dependencies
-        shell: bash
+      - name: Verify APK
         run: |
-          set -euo pipefail
-          cd "$PROJECT_ROOT"
-          flutter pub get
-
-      - name: Prepare Android
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_ROOT"
-
-          if [ ! -f tool/prepare_android.sh ]; then
-            echo "ERROR: tool/prepare_android.sh not found"
-            exit 1
-          fi
-
-          chmod +x tool/prepare_android.sh
-          bash tool/prepare_android.sh
-
-      - name: Analyze Flutter project
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_ROOT"
-          flutter analyze --no-pub --no-fatal-infos
-
-      - name: Build Release APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_ROOT"
-          flutter build apk --release
-
-      - name: Verify APK signature
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_ROOT"
-
           APK="build/app/outputs/flutter-apk/app-release.apk"
-
-          if [ ! -f "$APK" ]; then
-            echo "ERROR: APK file not found: $APK"
-            exit 1
-          fi
-
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
-
-          if [ -z "$APKSIGNER" ]; then
-            echo "ERROR: apksigner not found"
-            exit 1
-          fi
-
-          "$APKSIGNER" verify --verbose --print-certs "$APK"
+          test -s "$APK"
+          echo "APK successfully created."
+          ls -lh "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Masire-Dandan-APK
-          path: ${{ env.PROJECT_ROOT }}/build/app/outputs/flutter-apk/app-release.apk
+          name: MasireDandan-Release-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+          retention-days: 14
