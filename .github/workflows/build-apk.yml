@@ -18,7 +18,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. استخراج سورس از ZIP
+      # 2. استخراج سورس برنامه
       - name: Extract Flutter source
         run: |
           set -euo pipefail
@@ -26,7 +26,7 @@ jobs:
           ZIP_FILE="MasireDandan_SOURCE_v8_1_FIXED.zip"
 
           if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: Source ZIP not found: $ZIP_FILE"
+            echo "ERROR: Source ZIP not found."
             exit 1
           fi
 
@@ -36,15 +36,15 @@ jobs:
           SOURCE_DIR="$(find extracted -name pubspec.yaml -printf '%h\n' | head -n 1)"
 
           if [ -z "$SOURCE_DIR" ]; then
-            echo "ERROR: pubspec.yaml not found in ZIP."
+            echo "ERROR: pubspec.yaml not found."
             exit 1
           fi
 
           cp -a "$SOURCE_DIR"/. .
 
-          echo "Flutter source extracted successfully."
+          echo "Source extracted successfully."
 
-      # 3. بررسی فایل‌های اصلی سورس
+      # 3. بررسی سورس
       - name: Verify source files
         run: |
           set -euo pipefail
@@ -56,7 +56,7 @@ jobs:
           test -f tool/android/app_build.gradle
           test -f tool/android/AndroidManifest.xml
 
-          echo "All required source files exist."
+          echo "Source verification passed."
 
       # 4. نصب Java
       - name: Setup Java
@@ -65,7 +65,7 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      # 5. نصب نسخه مشخص Flutter
+      # 5. نصب Flutter
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -82,7 +82,7 @@ jobs:
           flutter --version
           dart --version
 
-      # 7. تنظیم compileSdk برنامه اصلی
+      # 7. تنظیم SDK برنامه اصلی
       - name: Configure app compile SDK
         run: |
           set -euo pipefail
@@ -102,14 +102,15 @@ jobs:
 
           if count != 1:
               raise SystemExit(
-                  "ERROR: Could not find the expected compileSdk setting."
+                  "ERROR: Expected compileSdk setting was not found."
               )
 
           path.write_text(updated, encoding="utf-8")
+
           print("Application compileSdk set to 36.")
           PY
 
-      # 8. ساخت پوشه Android با ابزار رسمی Flutter
+      # 8. ساخت پروژه Android
       - name: Generate Android project
         run: |
           set -euo pipefail
@@ -123,7 +124,7 @@ jobs:
 
           echo "Android project generated."
 
-      # 9. حذف فایل اضافی Gradle Kotlin در اپلیکیشن
+      # 9. حذف فایل Gradle اضافی
       - name: Remove unused Gradle Kotlin app file
         run: |
           set -euo pipefail
@@ -133,9 +134,9 @@ jobs:
           test -f android/app/build.gradle
           test ! -f android/app/build.gradle.kts
 
-          echo "App Gradle configuration verified."
+          echo "App Gradle file verified."
 
-      # 10. دریافت وابستگی‌های Flutter
+      # 10. دریافت وابستگی‌ها
       - name: Get Flutter dependencies
         run: |
           set -euo pipefail
@@ -144,9 +145,9 @@ jobs:
 
           test -f .dart_tool/package_config.json
 
-          echo "Flutter dependencies installed."
+          echo "Dependencies installed."
 
-      # 11. اصلاح compileSdk افزونه‌های Android
+      # 11. اصلاح SDK افزونه‌های Android
       - name: Fix Android plugins compile SDK
         run: |
           set -euo pipefail
@@ -161,22 +162,26 @@ jobs:
           if not pub_cache.exists():
               raise SystemExit("ERROR: PUB_CACHE directory not found.")
 
-          pattern = re.compile(
-              r'(?m)^([ \t]*compileSdk(?:Version)?[ \t]*(?:=[ \t]*)?\(?[ \t]*)(\d+)([ \t]*\)?[ \t]*(?://.*)?$)'
-          )
-
           gradle_files = []
 
-          for path in pub_cache.rglob("build.gradle"):
-              if path.parent.name == "android":
-                  gradle_files.append(path)
+          for name in ("build.gradle", "build.gradle.kts"):
+              for path in pub_cache.rglob(name):
+                  if path.parent.name != "android":
+                      continue
 
-          for path in pub_cache.rglob("build.gradle.kts"):
-              if path.parent.name == "android":
+                  if "example" in path.parts or "test" in path.parts:
+                      continue
+
                   gradle_files.append(path)
 
           if not gradle_files:
-              raise SystemExit("ERROR: No Android plugin Gradle files found.")
+              raise SystemExit(
+                  "ERROR: No Android plugin Gradle files found."
+              )
+
+          pattern = re.compile(
+              r'(?m)^([ \t]*compileSdk(?:Version)?[ \t]*(?:=[ \t]*)?\(?[ \t]*)(\d+)([ \t]*\)?[ \t]*(?://.*)?$)'
+          )
 
           changed = 0
 
@@ -184,7 +189,7 @@ jobs:
               content = path.read_text(encoding="utf-8")
 
               updated, count = pattern.subn(
-                  lambda match: match.group(1) + "36" + match.group(3),
+                  lambda m: m.group(1) + "36" + m.group(3),
                   content
               )
 
@@ -195,12 +200,12 @@ jobs:
 
           file_picker_files = [
               path for path in gradle_files
-              if "file_picker-" in str(path)
+              if path.parent.parent.name.startswith("file_picker-")
           ]
 
           if not file_picker_files:
               raise SystemExit(
-                  "ERROR: file_picker Android Gradle file was not found."
+                  "ERROR: Main file_picker Gradle file not found."
               )
 
           for path in file_picker_files:
@@ -211,11 +216,13 @@ jobs:
                   content
               ):
                   raise SystemExit(
-                      f"ERROR: file_picker compileSdk was not changed to 36: {path}"
+                      f"ERROR: file_picker compileSdk is not 36: {path}"
                   )
 
+              print(f"Verified file_picker: {path}")
+
           print(f"Android plugin Gradle files updated: {changed}")
-          print("file_picker compileSdk verified as 36.")
+          print("All required SDK checks passed.")
           PY
 
       # 12. بررسی تنظیمات Android
@@ -225,7 +232,6 @@ jobs:
 
           test -f android/app/src/main/AndroidManifest.xml
           test -f android/app/build.gradle
-          test -f pubspec.yaml
 
           echo "Android configuration verified."
 
@@ -255,7 +261,7 @@ jobs:
             --release \
             --no-pub
 
-      # 16. بررسی وجود و امضای APK
+      # 16. بررسی APK و امضا
       - name: Verify APK
         run: |
           set -euo pipefail
@@ -277,10 +283,10 @@ jobs:
 
           "$APKSIGNER" verify "$APK"
 
-          echo "APK exists and signature verification passed."
+          echo "APK signature verification passed."
           ls -lh "$APK"
 
-      # 17. ذخیره APK برای دانلود
+      # 17. آماده‌سازی فایل برای دانلود
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
