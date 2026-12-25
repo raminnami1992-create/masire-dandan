@@ -16,11 +16,9 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      # 1. Download repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Extract Flutter source from ZIP
       - name: Extract Flutter source
         run: |
           set -euo pipefail
@@ -28,11 +26,7 @@ jobs:
           ARCHIVE="MasireDandan_SOURCE_v8_1_FIXED.zip"
           SOURCE_DIR="$RUNNER_TEMP/masire_dandan_source"
 
-          if [ ! -f "$ARCHIVE" ]; then
-            echo "ERROR: Source ZIP not found: $ARCHIVE"
-            exit 1
-          fi
-
+          test -f "$ARCHIVE"
           mkdir -p "$SOURCE_DIR"
           unzip -q "$ARCHIVE" -d "$SOURCE_DIR"
 
@@ -40,13 +34,10 @@ jobs:
 
           if [ -z "$PUBSPEC" ]; then
             echo "ERROR: pubspec.yaml not found inside ZIP"
-            find "$SOURCE_DIR" -maxdepth 4 -type f | sort
             exit 1
           fi
 
           PROJECT_DIR="$(dirname "$PUBSPEC")"
-
-          echo "Flutter project found: $PROJECT_DIR"
 
           for item in \
             pubspec.yaml \
@@ -63,7 +54,6 @@ jobs:
 
           echo "Flutter source extracted successfully."
 
-      # 3. Verify source files
       - name: Verify source files
         run: |
           set -euo pipefail
@@ -84,7 +74,6 @@ jobs:
             fi
           done
 
-      # 4. Set Android compile SDK to 36
       - name: Set Android compile SDK
         run: |
           set -euo pipefail
@@ -95,33 +84,47 @@ jobs:
 
           grep -q 'compileSdk = 36' tool/android/app_build.gradle
 
-          echo "Android compileSdk set to 36."
-
-      # 5. Setup Java
       - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      # 6. Setup Flutter
       - name: Setup Flutter stable
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      # 7. Show versions
       - name: Show toolchain versions
         run: |
           flutter --version
           java -version
 
-      # 8. Generate Android project
       - name: Generate Android embedding v2 project
         run: bash tool/prepare_android.sh
 
-      # 9. Remove conflicting Gradle Kotlin file
+      - name: Configure Android SDK for all modules
+        run: |
+          set -euo pipefail
+
+          test -f android/build.gradle
+
+          cat >> android/build.gradle <<'EOF'
+
+          // Force Android SDK 36 for the app and every Android plugin module.
+          subprojects {
+              afterEvaluate { project ->
+                  def androidExtension = project.extensions.findByName("android")
+                  if (androidExtension != null) {
+                      androidExtension.compileSdk = 36
+                  }
+              }
+          }
+          EOF
+
+          echo "Android SDK 36 configured for all modules."
+
       - name: Remove unused Gradle Kotlin file
         run: |
           set -euo pipefail
@@ -131,9 +134,6 @@ jobs:
           test -f android/app/build.gradle
           test ! -f android/app/build.gradle.kts
 
-          echo "Gradle configuration checked."
-
-      # 10. Verify Android embedding v2
       - name: Verify Android embedding v2
         run: |
           set -euo pipefail
@@ -148,57 +148,42 @@ jobs:
             -print -quit)"
 
           test -n "$ACTIVITY"
-
           grep -q 'FlutterActivity' "$ACTIVITY"
 
           ! grep -Eq 'io\.flutter\.app\.|PluginRegistry\.Registrar' "$ACTIVITY"
 
-          echo "Android embedding v2 verified."
-
-      # 11. Install dependencies
       - name: Install dependencies
         run: flutter pub get
 
-      # 12. Analyze Dart source
       - name: Analyze Dart source
         run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
 
-      # 13. Run unit tests
       - name: Run unit tests
         run: flutter test --no-pub
 
-      # 14. Build release APK
       - name: Build release APK
         env:
           GRADLE_OPTS: -Dorg.gradle.vfs.watch=false
         run: flutter build apk --release --no-pub
 
-      # 15. Verify APK
       - name: Verify APK exists and is signed
         run: |
           set -euo pipefail
 
           APK="build/app/outputs/flutter-apk/app-release.apk"
 
-          if [ ! -s "$APK" ]; then
-            echo "ERROR: APK was not generated."
-            exit 1
-          fi
+          test -s "$APK"
 
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" \
             -name apksigner -type f | sort -V | tail -n 1)"
 
-          if [ -z "$APKSIGNER" ]; then
-            echo "ERROR: apksigner not found."
-            exit 1
-          fi
+          test -n "$APKSIGNER"
 
           "$APKSIGNER" verify --verbose "$APK"
 
           echo "APK successfully generated and verified."
           ls -lh "$APK"
 
-      # 16. Upload APK
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
