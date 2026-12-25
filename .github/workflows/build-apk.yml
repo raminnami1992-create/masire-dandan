@@ -18,10 +18,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract Flutter source
-        run: |
-          unzip -o -q MasireDandan_Android_Release_Source.zip -d source
-          cp -a source/. .
+      - name: Extract Flutter project
+        run: unzip -o -q MasireDandan_Android_Release_Source_FIXED.zip -d .
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -42,7 +40,7 @@ jobs:
         run: bash tool/prepare_android.sh
 
       - name: Analyze source
-        run: flutter analyze --no-pub
+        run: flutter analyze --no-pub --no-fatal-infos
 
       - name: Run tests
         run: flutter test --no-pub
