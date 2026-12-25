@@ -19,13 +19,55 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Extract Flutter source code from ZIP
+      - name: Extract Flutter source
+        run: |
+          set -euo pipefail
+
+          ARCHIVE="MasireDandan_SOURCE_v8_1_FIXED.zip"
+          SOURCE_DIR="$RUNNER_TEMP/masire_dandan_source"
+
+          if [ ! -f "$ARCHIVE" ]; then
+            echo "ERROR: Source ZIP not found: $ARCHIVE"
+            exit 1
+          fi
+
+          mkdir -p "$SOURCE_DIR"
+          unzip -q "$ARCHIVE" -d "$SOURCE_DIR"
+
+          PUBSPEC="$(find "$SOURCE_DIR" -type f -name pubspec.yaml -print -quit)"
+
+          if [ -z "$PUBSPEC" ]; then
+            echo "ERROR: pubspec.yaml not found inside ZIP"
+            find "$SOURCE_DIR" -maxdepth 4 -type f | sort
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$PUBSPEC")"
+
+          echo "Flutter project found at: $PROJECT_DIR"
+
+          for item in \
+            pubspec.yaml \
+            lib \
+            tool \
+            assets \
+            test \
+            analysis_options.yaml
+          do
+            if [ -e "$PROJECT_DIR/$item" ]; then
+              cp -a "$PROJECT_DIR/$item" .
+            fi
+          done
+
+          echo "Flutter source extracted successfully."
+
+      # Verify source files
       - name: Verify source files
         run: |
           set -euo pipefail
 
           echo "Checking repository files..."
-          pwd
-          find . -maxdepth 4 -type f | sort
 
           for file in \
             pubspec.yaml \
@@ -43,26 +85,31 @@ jobs:
             fi
           done
 
+      # Install Java
       - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
+      # Install Flutter
       - name: Setup Flutter stable
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
+      # Show versions
       - name: Show toolchain versions
         run: |
           flutter --version
           java -version
 
+      # Generate Android project
       - name: Generate Android embedding v2 project
         run: bash tool/prepare_android.sh
 
+      # Verify Android project
       - name: Verify Android embedding v2
         run: |
           set -euo pipefail
@@ -77,39 +124,48 @@ jobs:
             -print -quit)"
 
           test -n "$ACTIVITY"
+
           grep -q 'FlutterActivity' "$ACTIVITY"
 
           ! grep -Eq 'io\.flutter\.app\.|PluginRegistry\.Registrar' "$ACTIVITY"
 
+      # Install dependencies
       - name: Install dependencies
         run: flutter pub get
 
+      # Analyze source
       - name: Analyze Dart source
         run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
 
+      # Run tests
       - name: Run unit tests
         run: flutter test --no-pub
 
+      # Build APK
       - name: Build release APK
         env:
           GRADLE_OPTS: -Dorg.gradle.vfs.watch=false
         run: flutter build apk --release --no-pub
 
+      # Verify APK
       - name: Verify APK exists and is signed
         run: |
           set -euo pipefail
 
           APK="build/app/outputs/flutter-apk/app-release.apk"
+
           test -s "$APK"
 
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" \
             -name apksigner -type f | sort -V | tail -n 1)"
 
           test -n "$APKSIGNER"
+
           "$APKSIGNER" verify --verbose "$APK"
 
           ls -lh "$APK"
 
+      # Upload APK
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
