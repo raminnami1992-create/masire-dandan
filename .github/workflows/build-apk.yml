@@ -18,8 +18,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract signed Flutter project
-        run: unzip -o -q MasireDandan_Android_Release_Source_SIGNED.zip -d .
+      - name: Check and extract source ZIP
+        run: |
+          set -e
+          ZIP="MasireDandan_Android_Release_Source_SIGNED.zip"
+          if [ ! -f "$ZIP" ]; then
+            echo "Source ZIP not found: $ZIP"
+            exit 1
+          fi
+          unzip -t "$ZIP"
+          unzip -o -q "$ZIP" -d .
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -45,17 +53,20 @@ jobs:
       - name: Run tests
         run: flutter test --no-pub
 
-      - name: Build APK
+      - name: Build release APK
         run: flutter build apk --release --no-pub
 
       - name: Verify APK signature
         run: |
+          set -e
+          APK="build/app/outputs/flutter-apk/app-release.apk"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
           if [ -z "$APKSIGNER" ]; then
-            echo "apksigner not found in Android SDK Build Tools"
+            echo "apksigner not found"
             exit 1
           fi
-          "$APKSIGNER" verify --verbose --print-certs build/app/outputs/flutter-apk/app-release.apk
+          test -f "$APK"
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
