@@ -40,7 +40,7 @@ jobs:
           if [ ! -f "$ZIP" ]; then
             echo "ERROR: Source ZIP not found: $ZIP"
             echo "ZIP files available:"
-            find . -maxdepth 2 -iname "*.zip" -print
+            find . -maxdepth 3 -iname "*.zip" -print
             exit 1
           fi
 
@@ -58,43 +58,52 @@ jobs:
           echo "Project found: $ROOT"
 
       - name: Install Flutter dependencies
+        shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_ROOT"
           flutter pub get
 
       - name: Prepare Android
+        shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_ROOT"
 
-          if [ -f tool/prepare_android.sh ]; then
-            chmod +x tool/prepare_android.sh
-            bash tool/prepare_android.sh
-          else
+          if [ ! -f tool/prepare_android.sh ]; then
             echo "ERROR: tool/prepare_android.sh not found"
             exit 1
           fi
 
+          chmod +x tool/prepare_android.sh
+          bash tool/prepare_android.sh
+
       - name: Analyze Flutter project
+        shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_ROOT"
           flutter analyze --no-pub --no-fatal-infos
 
       - name: Build Release APK
+        shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_ROOT"
           flutter build apk --release
 
       - name: Verify APK signature
+        shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_ROOT"
 
           APK="build/app/outputs/flutter-apk/app-release.apk"
-          test -f "$APK"
+
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: APK file not found: $APK"
+            exit 1
+          fi
 
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
 
@@ -109,5 +118,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Masire-Dandan-APK
-          path: extracted/**/build/app/outputs/flutter-apk/app-release.apk
+          path: ${{ env.PROJECT_ROOT }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
