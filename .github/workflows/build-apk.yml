@@ -18,8 +18,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract Flutter project
-        run: unzip -o -q MasireDandan_Android_Release_Source.zip -d .
+      - name: Extract signed Flutter project
+        run: unzip -o -q MasireDandan_Android_Release_Source_SIGNED.zip -d .
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -45,8 +45,11 @@ jobs:
       - name: Run tests
         run: flutter test --no-pub
 
-      - name: Build APK
+      - name: Build signed APK
         run: flutter build apk --release --no-pub
+
+      - name: Verify APK signature
+        run: apksigner verify --verbose --print-certs build/app/outputs/flutter-apk/app-release.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
