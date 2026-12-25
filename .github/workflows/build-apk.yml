@@ -27,55 +27,72 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Find and extract source ZIP
+      - name: Check and extract source ZIP
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
+
+          echo "Checking source archive..."
+          ls -lah
+
           ZIP="MasireDandan_FINAL_SOURCE_FIXED.zip"
 
-          echo "ZIP files in repository:"
-          find . -maxdepth 2 -iname "*.zip" -print
-
           if [ ! -f "$ZIP" ]; then
-            echo "ERROR: $ZIP not found!"
+            echo "ERROR: Source ZIP not found: $ZIP"
+            echo "ZIP files available:"
+            find . -maxdepth 2 -iname "*.zip" -print
             exit 1
           fi
 
+          mkdir -p extracted
           unzip -o "$ZIP" -d extracted
 
           ROOT=$(find extracted -name pubspec.yaml -printf '%h\n' | head -n 1)
 
           if [ -z "$ROOT" ]; then
-            echo "ERROR: pubspec.yaml not found in ZIP"
+            echo "ERROR: pubspec.yaml not found inside ZIP"
             exit 1
           fi
 
           echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "Project found: $ROOT"
 
       - name: Install Flutter dependencies
         run: |
+          set -euo pipefail
           cd "$PROJECT_ROOT"
           flutter pub get
 
       - name: Prepare Android
         run: |
+          set -euo pipefail
           cd "$PROJECT_ROOT"
-          chmod +x tool/prepare_android.sh
-          bash tool/prepare_android.sh
+
+          if [ -f tool/prepare_android.sh ]; then
+            chmod +x tool/prepare_android.sh
+            bash tool/prepare_android.sh
+          else
+            echo "ERROR: tool/prepare_android.sh not found"
+            exit 1
+          fi
 
       - name: Analyze Flutter project
         run: |
+          set -euo pipefail
           cd "$PROJECT_ROOT"
           flutter analyze --no-pub --no-fatal-infos
 
-      - name: Build APK
+      - name: Build Release APK
         run: |
+          set -euo pipefail
           cd "$PROJECT_ROOT"
           flutter build apk --release
 
       - name: Verify APK signature
         run: |
+          set -euo pipefail
           cd "$PROJECT_ROOT"
+
           APK="build/app/outputs/flutter-apk/app-release.apk"
           test -f "$APK"
 
@@ -86,11 +103,11 @@ jobs:
             exit 1
           fi
 
-          "$APKSIGNER" verify --verbose "$APK"
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Masire-Dandan-APK
-          path: ${{ env.PROJECT_ROOT }}/build/app/outputs/flutter-apk/app-release.apk
+          path: extracted/**/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
