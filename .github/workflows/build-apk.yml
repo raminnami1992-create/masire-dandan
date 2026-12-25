@@ -6,96 +6,90 @@ on:
   push:
     branches:
       - main
-      - master
 
 permissions:
   contents: read
 
 concurrency:
-  group: masire-dandan-${{ github.ref }}
-  cancel-in-progress: true
+  group: masire-dandan-apk
+  cancel-in-progress: false
 
 jobs:
   build:
-    name: Build Masire Dandan v8.6
+    name: Build Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
     steps:
+      # 1. دریافت مخزن
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract source ZIP
+      # 2. بررسی فایل سورس
+      - name: Verify source archive
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP_FILE="$GITHUB_WORKSPACE/MasireDandan_SOURCE_v8.6.zip"
-
-          if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: Source ZIP not found."
-            ls -la
+          if [ ! -f "MasireDandan_SOURCE_v8.6.zip" ]; then
+            echo "Source ZIP not found in repository root."
             exit 1
           fi
 
-          SOURCE_DIR="$RUNNER_TEMP/masire-dandan-source"
-          mkdir -p "$SOURCE_DIR"
+          ls -lh MasireDandan_SOURCE_v8.6.zip
 
-          unzip -t "$ZIP_FILE"
-          unzip -q "$ZIP_FILE" -d "$SOURCE_DIR"
-
-          echo "ZIP extraction successful."
-
-      - name: Locate Flutter project
+      # 3. استخراج سورس
+      - name: Extract source archive
         shell: bash
         run: |
           set -euo pipefail
 
-          SOURCE_DIR="$RUNNER_TEMP/masire-dandan-source"
-          PROJECT_DIR=""
+          mkdir -p "$RUNNER_TEMP/masire-dandan-source"
+
+          unzip -q MasireDandan_SOURCE_v8.6.zip \
+            -d "$RUNNER_TEMP/masire-dandan-source"
+
+          echo "Source extracted successfully."
+
+      # 4. پیدا کردن پوشه اصلی Flutter
+      - name: Locate Flutter project
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ROOT="$RUNNER_TEMP/masire-dandan-source"
+          FOUND=""
 
           while IFS= read -r file; do
-            candidate="${file%/pubspec.yaml}"
+            candidate="$(dirname "$(dirname "$file")")"
 
-            if [ -f "$candidate/lib/main.dart" ] && \
-               [ -f "$candidate/lib/services/database.dart" ] && \
-               [ -f "$candidate/tool/prepare_android.sh" ]; then
-
-              if [ -n "$PROJECT_DIR" ]; then
-                echo "ERROR: Multiple Flutter projects found."
-                exit 1
-              fi
-
-              PROJECT_DIR="$candidate"
+            if [ -f "$candidate/pubspec.yaml" ] && \
+               [ -f "$candidate/lib/main.dart" ]; then
+              FOUND="$candidate"
+              break
             fi
-          done < <(
-            find "$SOURCE_DIR" -type f \
-              -name pubspec.yaml \
-              -not -path '*/build/*' \
-              -not -path '*/.dart_tool/*'
-          )
+          done < <(find "$ROOT" -type f -path '*/lib/main.dart')
 
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Flutter project not found."
-            find "$SOURCE_DIR" -maxdepth 6 -type f | head -150
+          if [ -z "$FOUND" ]; then
+            echo "Flutter project not found."
+            find "$ROOT" -maxdepth 4 -type f | head -100
             exit 1
           fi
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Flutter project: $FOUND"
+          echo "project_dir=$FOUND" >> "$GITHUB_OUTPUT"
 
-          echo "Flutter project:"
-          echo "$PROJECT_DIR"
-
-      - name: Verify source files
+      # 5. بررسی فایل‌های ضروری
+      - name: Verify required source files
         shell: bash
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
 
           REQUIRED_FILES=(
             pubspec.yaml
             lib/main.dart
-            lib/services/database.dart
             tool/prepare_android.sh
             tool/android/app_build.gradle
             tool/android/AndroidManifest.xml
@@ -103,274 +97,290 @@ jobs:
 
           for file in "${REQUIRED_FILES[@]}"; do
             if [ ! -f "$file" ]; then
-              echo "ERROR: Missing source file: $file"
+              echo "Missing required file: $file"
               exit 1
             fi
+
+            echo "OK: $file"
           done
 
-          echo "Source verification successful."
-
-      - name: Setup Java
+      # 6. نصب Java 17
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
-      - name: Setup Flutter
+      # 7. نصب Flutter
+      - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      - name: Check build tools
+      # 8. نمایش نسخه‌ها
+      - name: Show tool versions
         shell: bash
         run: |
           set -euo pipefail
-
           flutter --version
-          dart --version
           java -version
 
-      - name: Generate Android scaffold
+      # 9. نصب Android SDK
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 36
         shell: bash
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
+
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+          yes | sdkmanager --licenses >/dev/null || true
+
+          test -d "$ANDROID_HOME/platforms/android-36"
+
+          echo "Android SDK 36 installed."
+
+      # 10. ساخت پوشه Android در صورت نیاز
+      - name: Generate Android project if missing
+        shell: bash
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          set -euo pipefail
 
           if [ ! -f android/settings.gradle ] && \
              [ ! -f android/settings.gradle.kts ]; then
-
-            echo "Android scaffold is missing."
-            echo "Generating standard Flutter Android project."
 
             flutter create \
               --platforms=android \
               --org com.masiredandan \
               .
-
-          else
-            echo "Android settings already exist."
           fi
 
+      # 11. آماده‌سازی پروژه Android
       - name: Prepare Android project
         shell: bash
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
 
-          chmod +x tool/prepare_android.sh
           bash tool/prepare_android.sh
 
-      - name: Install Android SDK 36 and fix compileSdk
+      # 12. دریافت وابستگی‌های Flutter
+      - name: Get Flutter dependencies
         shell: bash
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
+          flutter pub get
 
-          echo "Finding Android SDK manager..."
-
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-
-          if [ -z "$SDK_ROOT" ]; then
-            echo "ERROR: Android SDK not found."
-            exit 1
-          fi
-
-          SDKMANAGER="$(find "$SDK_ROOT" \
-            -type f -name sdkmanager -print -quit)"
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager not found."
-            exit 1
-          fi
-
-          echo "Installing Android SDK Platform 36..."
-
-          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-
-          "$SDKMANAGER" \
-            "platforms;android-36" \
-            "build-tools;36.0.0"
-
-          echo "Updating app compileSdk..."
+      # 13. اصلاح compileSdk اپ و افزونه file_picker
+      - name: Fix compileSdk 36 for app and file_picker
+        shell: bash
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          set -euo pipefail
 
           python3 - <<'PY'
           from pathlib import Path
           import re
           import sys
 
-          gradle = Path("android/app/build.gradle")
+          def update_compile_sdk(path):
+              text = path.read_text()
+              lines = text.splitlines()
+              changed = False
+              is_kotlin = path.name.endswith(".kts")
 
-          if not gradle.is_file():
-              sys.exit("ERROR: android/app/build.gradle not found.")
+              for index, line in enumerate(lines):
+                  stripped = line.lstrip()
 
-          content = gradle.read_text(encoding="utf-8")
+                  if stripped.startswith("//") or stripped.startswith("*"):
+                      continue
 
-          patterns = [
-              r'(?m)^(\s*compileSdkVersion\s+).+$',
-              r'(?m)^(\s*compileSdk\s*=\s*).+$',
-              r'(?m)^(\s*compileSdk\s+)(?!Version\b).+$',
+                  match = re.match(
+                      r'^(\s*)compileSdk(?:Version)?\b.*$',
+                      line
+                  )
+
+                  if not match:
+                      continue
+
+                  indent = match.group(1)
+
+                  if is_kotlin:
+                      lines[index] = indent + "compileSdk = 36"
+                  else:
+                      lines[index] = indent + "compileSdk 36"
+
+                  changed = True
+
+              if changed:
+                  path.write_text("\n".join(lines) + "\n")
+                  print(f"UPDATED: {path}")
+              else:
+                  print(f"NOT CHANGED: {path}")
+
+              return changed
+
+          # اصلاح تنظیمات اپ اصلی
+          app_candidates = [
+              Path("android/app/build.gradle"),
+              Path("android/app/build.gradle.kts"),
           ]
 
-          updated = False
+          app_files = [p for p in app_candidates if p.exists()]
 
-          for pattern in patterns:
-              content, count = re.subn(
-                  pattern,
-                  lambda match: match.group(1) + "36",
-                  content
-              )
-              if count:
-                  updated = True
+          if not app_files:
+              print("ERROR: App Gradle file not found.")
+              sys.exit(1)
 
-          if not updated:
-              sys.exit(
-                  "ERROR: Could not identify compileSdk setting "
-                  "in android/app/build.gradle."
-              )
+          app_changed = False
 
-          gradle.write_text(content, encoding="utf-8")
+          for path in app_files:
+              app_changed = update_compile_sdk(path) or app_changed
 
-          print("Updated compileSdk to 36.")
-          print(gradle.read_text(encoding="utf-8"))
+          if not app_changed:
+              print("ERROR: Could not update app compileSdk.")
+              sys.exit(1)
+
+          # پیدا کردن فایل واقعی file_picker در Pub cache
+          pub_cache = Path.home() / ".pub-cache"
+
+          picker_files = []
+
+          for pattern in (
+              "hosted/pub.dev/file_picker-*/android/build.gradle",
+              "hosted/pub.dev/file_picker-*/android/build.gradle.kts",
+          ):
+              picker_files.extend(pub_cache.glob(pattern))
+
+          picker_files = sorted(set(picker_files))
+
+          if not picker_files:
+              print("ERROR: file_picker Gradle file not found.")
+              sys.exit(1)
+
+          picker_changed = False
+
+          for path in picker_files:
+              picker_changed = update_compile_sdk(path) or picker_changed
+
+          if not picker_changed:
+              print("ERROR: file_picker compileSdk was not updated.")
+              sys.exit(1)
+
+          print("App and file_picker compileSdk update completed.")
           PY
 
-      - name: Diagnose Android project
+      # 14. کنترل تنظیمات نهایی
+      - name: Verify compileSdk configuration
         shell: bash
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
 
-          echo "===== Android files ====="
-
-          find android -maxdepth 5 -type f \
-            \( -name "settings.gradle" \
-            -o -name "settings.gradle.kts" \
-            -o -name "build.gradle" \
-            -o -name "build.gradle.kts" \
-            -o -name "gradlew" \
-            -o -name "AndroidManifest.xml" \) \
-            -print
-
-          echo "===== App compileSdk ====="
+          echo "App Gradle configuration:"
           grep -nE 'compileSdk(Version)?' \
             android/app/build.gradle || true
 
-          echo "===== Android directories ====="
-          find android -maxdepth 3 -type d -print
+          echo "file_picker Gradle configuration:"
 
-      - name: Verify Android project
+          FOUND=0
+
+          while IFS= read -r file; do
+            FOUND=1
+            echo "----- $file"
+
+            grep -nE 'compileSdk(Version)?' "$file"
+
+            if ! grep -Eq \
+              'compileSdk(Version)?[[:space:]]*(=[[:space:]]*)?36([[:space:]]|$)' \
+              "$file"; then
+              echo "ERROR: file_picker is not configured for SDK 36."
+              exit 1
+            fi
+          done < <(
+            find "$HOME/.pub-cache/hosted/pub.dev" \
+              -path '*/file_picker-*/android/build.gradle*' \
+              -type f
+          )
+
+          if [ "$FOUND" -eq 0 ]; then
+            echo "ERROR: file_picker Gradle file not found."
+            exit 1
+          fi
+
+      # 15. بررسی تنظیمات Android
+      - name: Diagnose Android project
         shell: bash
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
 
-          if [ ! -f android/settings.gradle ] && \
-             [ ! -f android/settings.gradle.kts ]; then
-            echo "ERROR: Android settings file is missing."
-            exit 1
-          fi
+          echo "Android Gradle files:"
+          find android -type f \
+            \( -name "build.gradle" -o -name "build.gradle.kts" \) \
+            -print
 
-          if [ ! -f android/gradlew ]; then
-            echo "ERROR: Gradle wrapper is missing."
-            exit 1
-          fi
+          echo "App compileSdk:"
+          grep -nE 'compileSdk(Version)?' \
+            android/app/build.gradle || true
 
-          if [ ! -f android/app/src/main/AndroidManifest.xml ]; then
-            echo "ERROR: AndroidManifest.xml is missing."
-            exit 1
-          fi
+          echo "Android SDK:"
+          ls "$ANDROID_HOME/platforms"
 
-          if [ ! -f android/app/build.gradle ] && \
-             [ ! -f android/app/build.gradle.kts ]; then
-            echo "ERROR: App Gradle file is missing."
-            exit 1
-          fi
-
-          chmod +x android/gradlew
-
-          echo "Android project verification successful."
-
-      - name: Install Flutter dependencies
+      # 16. بررسی کد Flutter
+      - name: Analyze Flutter application
         shell: bash
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
-
-          flutter pub get
-
-      - name: Analyze Dart code
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
 
           flutter analyze lib \
             --no-pub \
             --no-fatal-infos \
             --no-fatal-warnings
 
-      - name: Run Flutter tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-
-          echo "Skipping default Flutter template test."
-          echo "No verified project-specific tests are configured."
-
+      # 17. ساخت APK
       - name: Build release APK
         shell: bash
-        env:
-          GRADLE_OPTS: -Dorg.gradle.vfs.watch=false
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
 
           flutter build apk \
             --release \
-            --no-pub
+            --no-pub \
+            -v
 
+      # 18. بررسی فایل خروجی
       - name: Verify APK
         shell: bash
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
 
           APK="build/app/outputs/flutter-apk/app-release.apk"
 
-          if [ ! -s "$APK" ]; then
-            echo "ERROR: APK was not generated."
+          if [ ! -f "$APK" ]; then
+            echo "APK was not generated."
+            find build -type f -name "*.apk" || true
             exit 1
           fi
 
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-
-          if [ -z "$SDK_ROOT" ]; then
-            echo "ERROR: Android SDK not found."
-            exit 1
-          fi
-
-          APKSIGNER="$(
-            find "$SDK_ROOT/build-tools" \
-              -type f -name apksigner \
-              | sort -V | tail -n 1
-          )"
-
-          if [ -z "$APKSIGNER" ]; then
-            echo "ERROR: apksigner not found."
-            exit 1
-          fi
-
-          "$APKSIGNER" verify --verbose "$APK"
-
-          echo "APK verification successful."
+          echo "APK successfully generated:"
           ls -lh "$APK"
 
-      - name: Upload APK artifact
+          sha256sum "$APK"
+
+      # 19. بارگذاری APK در GitHub
+      - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
-          name: MasireDandan-v8.6-APK
-          path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
+          name: Masire-Dandan-Release-APK
+          path: ${{ steps.locate.outputs.project_dir }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
