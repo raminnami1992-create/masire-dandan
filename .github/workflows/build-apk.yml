@@ -1,5 +1,5 @@
 
-name: Build Masire Dandan APK - V6
+name: Build Masire Dandan APK
 
 on:
   workflow_dispatch:
@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: masire-dandan-android-build
-  cancel-in-progress: false
+  group: masire-dandan-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -21,34 +21,36 @@ jobs:
     timeout-minutes: 60
 
     steps:
+      # 1. دریافت فایل‌های مخزن
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract and verify V6 source
+      # 2. استخراج و بررسی سورس نسخه ۷
+      - name: Extract and verify V7 source
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP="MasireDandan_SOURCE_v6_PERSIAN_TIME_CHART.zip"
+          ZIP="MasireDandan_SOURCE_v7_GOOGLE_DRIVE.zip"
 
           if [ ! -s "$ZIP" ]; then
-            echo "ERROR: V6 ZIP archive not found."
+            echo "ERROR: Version 7 ZIP archive was not found."
+            echo "Repository files:"
             ls -la
             exit 1
           fi
 
-          mkdir -p source-v6
-          unzip -q "$ZIP" -d source-v6
-
-          echo "Searching extracted source..."
+          mkdir -p source-v7
+          unzip -q "$ZIP" -d source-v7
 
           SOURCE_DIR=""
 
-          while IFS= read -r file; do
+          while IFS= read -r -d '' file; do
             candidate="${file%/pubspec.yaml}"
 
             if [ -f "$candidate/lib/main.dart" ] &&
                [ -f "$candidate/lib/services/database.dart" ] &&
+               [ -f "$candidate/lib/services/drive_backup.dart" ] &&
                [ -f "$candidate/tool/prepare_android.sh" ] &&
                [ -f "$candidate/tool/android/app_build.gradle" ] &&
                [ -f "$candidate/tool/android/AndroidManifest.xml" ] &&
@@ -56,135 +58,151 @@ jobs:
               SOURCE_DIR="$candidate"
               break
             fi
-          done < <(find source-v6 -type f -name pubspec.yaml)
+          done < <(find source-v7 -type f -name pubspec.yaml -print0)
 
           if [ -z "$SOURCE_DIR" ]; then
-            echo "ERROR: Required V6 files are missing."
-            find source-v6 -maxdepth 6 -type f | sort
+            echo "ERROR: Required Version 7 source files are missing."
+            find source-v7 -maxdepth 6 -type f | sort
             exit 1
           fi
 
-          echo "Source found: $SOURCE_DIR"
+          echo "Version 7 source found: $SOURCE_DIR"
 
-          cp -a "$SOURCE_DIR"/. .
+          # کپی سورس بدون بازنویسی Workflow مخزن
+          rsync -a --exclude='.github' "$SOURCE_DIR"/ ./
 
+          # بررسی فایل‌های ضروری
           test -s pubspec.yaml
           test -s lib/main.dart
           test -s lib/services/database.dart
+          test -s lib/services/drive_backup.dart
           test -s tool/prepare_android.sh
           test -s tool/android/app_build.gradle
           test -s tool/android/AndroidManifest.xml
           test -s test/review_schedule_test.dart
 
-          echo "V6 source extracted and verified."
+          echo "Version 7 source extracted and verified."
 
+      # 3. نصب Java 17
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Flutter
+      # 4. نصب Flutter
+      - name: Setup Flutter stable
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      - name: Show versions
+      # 5. بررسی نسخه ابزارها
+      - name: Show toolchain versions
         run: |
           flutter --version
+          dart --version
           java -version
 
-      - name: Prepare Android project
+      # 6. ساخت پروژه استاندارد Android و embedding نسخه ۲
+      - name: Generate Android project
+        run: bash tool/prepare_android.sh
+
+      # 7. بررسی تنظیمات Android
+      - name: Verify Android configuration
         shell: bash
         run: |
           set -euo pipefail
-          bash tool/prepare_android.sh
 
-      - name: Verify Android project
-        shell: bash
-        run: |
-          set -euo pipefail
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
 
-          test -f android/app/src/main/AndroidManifest.xml
-
-          grep -q 'flutterEmbedding" android:value="2"' \
-            android/app/src/main/AndroidManifest.xml
+          test -s "$MANIFEST"
+          grep -q 'flutterEmbedding" android:value="2"' "$MANIFEST"
 
           ACTIVITY="$(find android/app/src/main -type f \
             \( -name MainActivity.kt -o -name MainActivity.java \) \
             -print -quit)"
 
-          test -n "$ACTIVITY"
+          if [ -z "$ACTIVITY" ]; then
+            echo "ERROR: MainActivity was not generated."
+            exit 1
+          fi
+
           grep -q 'FlutterActivity' "$ACTIVITY"
 
-          echo "Android project verified."
+          if grep -Eq 'io\.flutter\.app\.|PluginRegistry\.Registrar' "$ACTIVITY"; then
+            echo "ERROR: Legacy Android embedding code detected."
+            exit 1
+          fi
 
-      - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@v4
+          echo "Android embedding v2 verified."
 
-      - name: Install dependencies
+      # 8. کش Gradle برای کاهش خطاهای دانلود
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      # 9. دریافت وابستگی‌های Flutter با تلاش مجدد
+      - name: Install Flutter dependencies
         shell: bash
         run: |
           set -euo pipefail
 
           for attempt in 1 2 3; do
+            echo "Flutter pub get attempt $attempt of 3"
+
             if flutter pub get; then
-              echo "Dependencies installed."
+              echo "Dependencies installed successfully."
               exit 0
             fi
 
             if [ "$attempt" -lt 3 ]; then
-              echo "Dependency download failed. Retrying..."
-              sleep $((attempt * 30))
+              echo "Dependency download failed. Retrying in 15 seconds..."
+              sleep 15
             fi
           done
 
-          echo "Dependency installation failed."
+          echo "ERROR: Could not install Flutter dependencies."
           exit 1
 
-      - name: Analyze source
-        run: |
-          flutter analyze --no-pub \
-            --no-fatal-infos \
-            --no-fatal-warnings
+      # 10. بررسی کد Dart
+      - name: Analyze Dart source
+        run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
 
-      - name: Run tests
+      # 11. اجرای تست‌ها
+      - name: Run unit tests
         run: flutter test --no-pub
 
+      # 12. ساخت APK نسخه Release با تلاش مجدد
       - name: Build release APK
         shell: bash
         run: |
-          set -uo pipefail
+          set -euo pipefail
 
           for attempt in 1 2 3; do
-            echo "Build attempt: $attempt"
+            echo "APK build attempt $attempt of 3"
 
-            set +e
-            flutter build apk --release --no-pub \
-              2>&1 | tee "build-attempt-${attempt}.log"
-            status=${PIPESTATUS[0]}
-            set -e
-
-            if [ "$status" -eq 0 ]; then
+            if flutter build apk --release --no-pub; then
               echo "APK build completed."
               exit 0
             fi
 
-            if grep -Eqi \
-              '429|Too Many Requests|502|503|504|Connection reset|timed out|Could not GET|Could not HEAD' \
-              "build-attempt-${attempt}.log" &&
-              [ "$attempt" -lt 3 ]; then
-              echo "Temporary network error. Retrying..."
-              sleep $((attempt * 60))
-            else
-              echo "Build failed."
-              exit "$status"
+            if [ "$attempt" -lt 3 ]; then
+              echo "Build failed. Retrying in 20 seconds..."
+              sleep 20
             fi
           done
 
+          echo "ERROR: APK build failed after 3 attempts."
           exit 1
 
+      # 13. بررسی وجود و امضای APK
       - name: Verify APK
         shell: bash
         run: |
@@ -192,22 +210,36 @@ jobs:
 
           APK="build/app/outputs/flutter-apk/app-release.apk"
 
-          test -s "$APK"
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK file was not created."
+            exit 1
+          fi
 
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" \
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+
+          if [ -z "$SDK" ]; then
+            echo "ERROR: Android SDK path was not found."
+            exit 1
+          fi
+
+          APKSIGNER="$(find "$SDK/build-tools" \
             -type f -name apksigner | sort -V | tail -n 1)"
 
-          test -n "$APKSIGNER"
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner was not found."
+            exit 1
+          fi
 
           "$APKSIGNER" verify --verbose "$APK"
 
           echo "APK verified successfully."
           ls -lh "$APK"
 
-      - name: Upload APK
+      # 14. انتشار فایل APK برای دانلود
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MasireDandan-V6-Release-APK
+          name: MasireDandan-Version-7-APK
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
