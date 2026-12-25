@@ -12,29 +12,82 @@ permissions:
   contents: read
 
 concurrency:
-  group: masire-dandan-apk-${{ github.ref }}
+  group: masire-dandan-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build Android Release APK
+    name: Build APK v8.6
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
     steps:
-      # 1. دریافت سورس
+      # 1. دریافت مخزن
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. بررسی ساختار پروژه
-      - name: Verify project files
+      # 2. پیدا کردن پوشه واقعی پروژه
+      - name: Locate Flutter project
         shell: bash
         run: |
           set -euo pipefail
 
+          PROJECT_DIR=""
+
+          # حالت اول: سورس مستقیماً در ریشه مخزن
+          if [ -f "pubspec.yaml" ] && \
+             [ -f "lib/main.dart" ] && \
+             [ -f "tool/prepare_android.sh" ]; then
+            PROJECT_DIR="."
+          else
+            # حالت دوم: سورس داخل پوشه نسخه 8.6
+            while IFS= read -r file; do
+              candidate="${file%/pubspec.yaml}"
+
+              if [ -f "$candidate/lib/main.dart" ] && \
+                 [ -f "$candidate/lib/services/database.dart" ] && \
+                 [ -f "$candidate/tool/prepare_android.sh" ]; then
+                if [ -n "$PROJECT_DIR" ]; then
+                  echo "ERROR: Multiple Flutter projects found."
+                  exit 1
+                fi
+
+                PROJECT_DIR="$candidate"
+              fi
+            done < <(
+              find . -mindepth 2 -maxdepth 4 \
+                -type f -name pubspec.yaml \
+                -not -path '*/.dart_tool/*' \
+                -not -path '*/build/*'
+            )
+          fi
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Flutter project not found."
+            echo "Expected pubspec.yaml, lib/main.dart and tool/prepare_android.sh."
+            find . -maxdepth 4 -type f \
+              \( -name pubspec.yaml -o -name main.dart \)
+            exit 1
+          fi
+
+          PROJECT_DIR="${PROJECT_DIR#./}"
+
+          if [ "$PROJECT_DIR" = "." ]; then
+            PROJECT_DIR="."
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Flutter project found: $PROJECT_DIR"
+
+      # 3. کنترل فایل‌های ضروری
+      - name: Verify source files
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
           REQUIRED_FILES=(
             "pubspec.yaml"
-            "pubspec.lock"
             "lib/main.dart"
             "lib/services/database.dart"
             "tool/prepare_android.sh"
@@ -45,48 +98,49 @@ jobs:
 
           for file in "${REQUIRED_FILES[@]}"; do
             if [ ! -f "$file" ]; then
-              echo "ERROR: Required file not found: $file"
+              echo "ERROR: Missing file: $file"
               exit 1
             fi
           done
 
-          echo "All required project files exist."
+          echo "Source files verified."
 
-      # 3. نصب Java
-      - name: Setup Java 17
+      # 4. نصب Java
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      # 4. نصب Flutter
+      # 5. نصب Flutter
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      # 5. بررسی نسخه ابزارها
-      - name: Check Flutter and Java
-        shell: bash
+      # 6. بررسی ابزارها
+      - name: Check tool versions
         run: |
           set -euo pipefail
           flutter --version
           dart --version
           java -version
 
-      # 6. ساخت پوشه Android
+      # 7. تولید پروژه Android
       - name: Generate Android project
         shell: bash
         run: |
           set -euo pipefail
+          cd "$PROJECT_DIR"
           bash tool/prepare_android.sh
 
-      # 7. بررسی تنظیمات Android
+      # 8. کنترل Android embedding
       - name: Verify Android project
         shell: bash
         run: |
           set -euo pipefail
+          cd "$PROJECT_DIR"
 
           test -f android/settings.gradle
           test -f android/gradlew
@@ -103,21 +157,38 @@ jobs:
           test -n "$ACTIVITY"
           grep -q 'FlutterActivity' "$ACTIVITY"
 
-          echo "Android project verification passed."
+          if grep -Eq 'io\.flutter\.app\.|PluginRegistry\.Registrar' "$ACTIVITY"; then
+            echo "ERROR: Legacy Android embedding detected."
+            exit 1
+          fi
 
-      # 8. دریافت وابستگی‌ها
-      - name: Install Flutter dependencies
-        run: flutter pub get
+          echo "Android project verified."
 
-      # 9. بررسی کد Dart
+      # 9. دریافت وابستگی‌ها
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          flutter pub get
+
+      # 10. بررسی کد
       - name: Analyze Dart code
-        run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
 
-      # 10. اجرای تست‌ها
+      # 11. اجرای تست‌ها
       - name: Run Flutter tests
-        run: flutter test --no-pub
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          flutter test --no-pub
 
-      # 11. بررسی کلید امضا
+      # 12. تنظیم امضای APK
       - name: Configure APK signing
         shell: bash
         env:
@@ -135,19 +206,20 @@ jobs:
             "$ANDROID_KEYSTORE_PASSWORD" \
             "$ANDROID_KEY_ALIAS" \
             "$ANDROID_KEY_PASSWORD"; do
+
             if [ -n "$value" ]; then
               configured=$((configured + 1))
             fi
           done
 
           if [ "$configured" -eq 0 ]; then
-            echo "Signing secrets not configured."
-            echo "A debug-signed test APK will be generated."
+            echo "No signing secrets configured."
+            echo "A debug-signed test APK will be built."
             exit 0
           fi
 
           if [ "$configured" -ne 4 ]; then
-            echo "ERROR: All four signing secrets must be configured."
+            echo "ERROR: All four signing secrets are required."
             exit 1
           fi
 
@@ -171,47 +243,44 @@ jobs:
             echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
           } >> "$GITHUB_ENV"
 
-          echo "Release signing configuration verified."
+          echo "Release signing configured."
 
-      # 12. ساخت APK
+      # 13. ساخت APK
       - name: Build release APK
         shell: bash
         env:
           GRADLE_OPTS: -Dorg.gradle.vfs.watch=false
         run: |
           set -euo pipefail
+          cd "$PROJECT_DIR"
           flutter build apk --release --no-pub
 
-      # 13. بررسی APK و امضا
-      - name: Verify generated APK
+      # 14. بررسی APK و امضا
+      - name: Verify APK
         shell: bash
         run: |
           set -euo pipefail
+          cd "$PROJECT_DIR"
 
           APK="build/app/outputs/flutter-apk/app-release.apk"
 
           if [ ! -s "$APK" ]; then
-            echo "ERROR: APK was not generated."
+            echo "ERROR: APK not found."
             exit 1
           fi
 
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 
           if [ -z "$SDK_ROOT" ]; then
-            echo "ERROR: Android SDK path not found."
+            echo "ERROR: Android SDK not found."
             exit 1
           fi
 
-          BUILD_TOOLS="$SDK_ROOT/build-tools"
-
-          if [ ! -d "$BUILD_TOOLS" ]; then
-            echo "ERROR: Android build-tools not found."
-            exit 1
-          fi
-
-          APKSIGNER="$(find "$BUILD_TOOLS" \
-            -type f -name apksigner \
-            | sort -V | tail -n 1)"
+          APKSIGNER="$(
+            find "$SDK_ROOT/build-tools" \
+              -type f -name apksigner \
+              | sort -V | tail -n 1
+          )"
 
           if [ -z "$APKSIGNER" ]; then
             echo "ERROR: apksigner not found."
@@ -220,14 +289,14 @@ jobs:
 
           "$APKSIGNER" verify --verbose "$APK"
 
-          echo "APK verification successful."
+          echo "APK successfully verified."
           ls -lh "$APK"
 
-      # 14. ذخیره فایل خروجی
-      - name: Upload APK artifact
+      # 15. ذخیره APK برای دانلود
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MasireDandan-v8.6-Release-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: MasireDandan-v8.6-APK
+          path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
