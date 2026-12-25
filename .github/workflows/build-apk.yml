@@ -1,5 +1,5 @@
 
-name: Build MasireDandan APK
+name: Build Masire Dandan APK
 
 on:
   workflow_dispatch:
@@ -12,12 +12,39 @@ permissions:
 
 jobs:
   build:
-    name: Build Android APK
+    name: Build Android Release APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout source
+      - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Verify and extract source
+        run: |
+          set -euo pipefail
+
+          ZIP="MasireDandan_FINAL_SOURCE_FIXED_v2.zip"
+
+          if [ ! -s "$ZIP" ]; then
+            echo "ERROR: Source ZIP not found: $ZIP"
+            echo "Files in repository:"
+            ls -lah
+            exit 1
+          fi
+
+          unzip -t "$ZIP"
+
+          mkdir -p source
+          unzip -oq "$ZIP" -d source
+
+          test -f source/pubspec.yaml
+          test -f source/lib/main.dart
+          test -f source/tool/prepare_android.sh
+          test -f source/tool/android/app_build.gradle
+          test -f source/tool/android/AndroidManifest.xml
+
+          echo "Source archive verified successfully."
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -31,40 +58,63 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Check Flutter
+      - name: Check Flutter installation
         run: |
           flutter --version
           flutter doctor -v
 
-      - name: Install dependencies
+      - name: Install Flutter dependencies
+        working-directory: source
         run: flutter pub get
 
-      - name: Analyze source
-        run: |
-          flutter analyze --no-fatal-infos --no-fatal-warnings
+      - name: Generate Android project
+        working-directory: source
+        run: bash tool/prepare_android.sh
 
-      - name: Run tests
+      - name: Analyze Flutter source
+        working-directory: source
         run: |
-          if [ -d test ] && find test -name '*_test.dart' | grep -q .; then
-            flutter test
-          else
-            echo "No tests found. Skipping tests."
-          fi
+          flutter analyze --no-pub \
+            --no-fatal-infos \
+            --no-fatal-warnings
+
+      - name: Run Flutter tests
+        working-directory: source
+        run: flutter test --no-pub
 
       - name: Build release APK
-        run: flutter build apk --release
+        working-directory: source
+        run: flutter build apk --release --no-pub
 
       - name: Verify APK
+        working-directory: source
         run: |
+          set -euo pipefail
+
           APK="build/app/outputs/flutter-apk/app-release.apk"
-          test -s "$APK"
-          echo "APK successfully created."
+
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK was not generated."
+            exit 1
+          fi
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
+            -name apksigner -type f | sort -V | tail -n 1)
+
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found."
+            exit 1
+          fi
+
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+
+          echo "APK verification successful."
           ls -lh "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: MasireDandan-Release-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: source/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
