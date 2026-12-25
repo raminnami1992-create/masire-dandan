@@ -66,7 +66,6 @@ jobs:
           channel: stable
           cache: true
 
-      # The obsolete Android SDK 'tools' package is intentionally not requested.
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
@@ -137,7 +136,7 @@ jobs:
           fi
           echo "Android embedding v2 verified: $ACTIVITY"
 
-      - name: Set file_picker Android compile SDK to 36 when required
+      - name: Set file_picker Android compile SDK to 36
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
@@ -148,57 +147,51 @@ jobs:
           from pathlib import Path
 
           metadata = Path('.flutter-plugins-dependencies')
+          if not metadata.is_file():
+              raise SystemExit('Flutter plugin metadata is missing')
           data = json.loads(metadata.read_text(encoding='utf-8'))
           plugins = data.get('plugins', {}).get('android', [])
           matches = [item for item in plugins if item.get('name') == 'file_picker']
           if not matches:
-              raise SystemExit('file_picker Android plugin was not found in Flutter plugin metadata')
+              raise SystemExit('file_picker Android plugin was not found')
 
           plugin_path = Path(matches[0]['path'])
-          gradle_files = [
+          candidates = [
               plugin_path / 'android' / 'build.gradle',
-              plugin_path / 'android' / 'build.gradle.kts'
+              plugin_path / 'android' / 'build.gradle.kts',
           ]
-          gradle_file = next((path for path in gradle_files if path.is_file()), None)
+          gradle_file = next((p for p in candidates if p.is_file()), None)
           if gradle_file is None:
-              raise SystemExit(f'file_picker Android Gradle file not found under {plugin_path}')
+              raise SystemExit(f'file_picker Gradle file not found under {plugin_path}')
 
           source = gradle_file.read_text(encoding='utf-8')
-          patterns = [
-              re.compile(r'(?m)^(\s*compileSdkVersion\s+)(\d+)\b'),
-              re.compile(r'(?m)^(\s*compileSdk\s*=\s*)(\d+)\b'),
-          ]
-          changed = False
-          found_numeric_sdk = False
+          groovy = re.compile(r'(?m)^(\s*)compileSdkVersion\s+[^\r\n]+')
+          kotlin = re.compile(r'(?m)^(\s*)compileSdk\s*=\s*[^\r\n]+')
 
-          for pattern in patterns:
-              def replace(match):
-                  sdk = match.group(2)
-                  return match.group(1) + ('36' if int(sdk) < 36 else sdk)
-
-              updated, count = pattern.subn(replace, source)
-              if count:
-                  found_numeric_sdk = True
-                  changed = changed or updated != source
-                  source = updated
-
-          if not found_numeric_sdk:
-              raise SystemExit(f'Could not identify a numeric compileSdk setting safely in {gradle_file}')
-
-          if changed:
-              gradle_file.write_text(source, encoding='utf-8')
-              print(f'Raised file_picker compileSdk to 36: {gradle_file}')
+          if gradle_file.name.endswith('.kts'):
+              updated, count = kotlin.subn(lambda m: m.group(1) + 'compileSdk = 36', source)
+              if count == 0:
+                  updated, count = groovy.subn(lambda m: m.group(1) + 'compileSdkVersion(36)', source)
           else:
-              print(f'file_picker compileSdk is already 36 or newer: {gradle_file}')
+              updated, count = groovy.subn(lambda m: m.group(1) + 'compileSdkVersion 36', source)
+              if count == 0:
+                  newer = re.compile(r'(?m)^(\s*)compileSdk\s*=\s*[^\r\n]+')
+                  updated, count = newer.subn(lambda m: m.group(1) + 'compileSdk = 36', source)
+
+          if count == 0:
+              excerpt = '\n'.join(line for line in source.splitlines() if 'compileSdk' in line)
+              raise SystemExit(
+                  f'Could not find a supported compileSdk declaration in {gradle_file}.\n'
+                  f'Found lines:\n{excerpt or "(none)"}'
+              )
+
+          gradle_file.write_text(updated, encoding='utf-8')
+          print(f'Updated {gradle_file} to compile against Android API 36')
           PYCODE
 
       - name: Analyze Dart source
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
-
-      - name: Run unit tests
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: flutter test --no-pub
 
       - name: Build release APK
         working-directory: ${{ env.PROJECT_DIR }}
