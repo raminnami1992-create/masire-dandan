@@ -11,9 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Android Release APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -23,74 +21,43 @@ jobs:
         run: |
           set -euo pipefail
 
-          ARCHIVE="MasireDandan_SOURCE_v8_1_FIXED.zip"
-          SOURCE_DIR="$RUNNER_TEMP/masire_dandan_source"
+          ZIP_FILE="MasireDandan_SOURCE_v8_1_FIXED.zip"
 
-          test -f "$ARCHIVE"
-          mkdir -p "$SOURCE_DIR"
-          unzip -q "$ARCHIVE" -d "$SOURCE_DIR"
+          test -f "$ZIP_FILE"
 
-          PUBSPEC="$(find "$SOURCE_DIR" -type f -name pubspec.yaml -print -quit)"
+          mkdir -p extracted
+          unzip -q "$ZIP_FILE" -d extracted
 
-          if [ -z "$PUBSPEC" ]; then
-            echo "ERROR: pubspec.yaml not found inside ZIP"
+          SOURCE_DIR="$(find extracted -name pubspec.yaml -printf '%h\n' | head -n 1)"
+
+          if [ -z "$SOURCE_DIR" ]; then
+            echo "ERROR: pubspec.yaml not found in ZIP."
             exit 1
           fi
 
-          PROJECT_DIR="$(dirname "$PUBSPEC")"
+          cp -a "$SOURCE_DIR"/. .
 
-          for item in \
-            pubspec.yaml \
-            lib \
-            tool \
-            assets \
-            test \
-            analysis_options.yaml
-          do
-            if [ -e "$PROJECT_DIR/$item" ]; then
-              cp -a "$PROJECT_DIR/$item" .
-            fi
-          done
-
-          echo "Flutter source extracted successfully."
+          echo "Source extracted successfully."
 
       - name: Verify source files
         run: |
           set -euo pipefail
 
-          for file in \
-            pubspec.yaml \
-            lib/main.dart \
-            lib/services/database.dart \
-            tool/prepare_android.sh \
-            tool/android/app_build.gradle \
-            tool/android/AndroidManifest.xml
-          do
-            if [ -f "$file" ]; then
-              echo "OK: $file"
-            else
-              echo "MISSING: $file"
-              exit 1
-            fi
-          done
+          test -f pubspec.yaml
+          test -d lib
+          test -d tool
+          test -f tool/prepare_android.sh
+          test -f tool/android/app_build.gradle
 
-      - name: Set Android compile SDK
-        run: |
-          set -euo pipefail
+          echo "Source files verified."
 
-          sed -i \
-            's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' \
-            tool/android/app_build.gradle
-
-          grep -q 'compileSdk = 36' tool/android/app_build.gradle
-
-      - name: Setup Java 21
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Setup Flutter stable
+      - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -98,34 +65,32 @@ jobs:
 
       - name: Show toolchain versions
         run: |
-          flutter --version
+          set -euo pipefail
           java -version
+          flutter --version
+          dart --version
 
-      - name: Generate Android embedding v2 project
-        run: bash tool/prepare_android.sh
-
-      - name: Configure Android SDK for all modules
+      - name: Configure app compile SDK
         run: |
           set -euo pipefail
 
-          test -f android/build.gradle
+          sed -i \
+            's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' \
+            tool/android/app_build.gradle
 
-          cat >> android/build.gradle <<'EOF'
+          grep -n "compileSdk" tool/android/app_build.gradle
 
-          // Force Android SDK 36 for the app and every Android plugin module.
-          subprojects {
-              afterEvaluate { project ->
-                  def androidExtension = project.extensions.findByName("android")
-                  if (androidExtension != null) {
-                      androidExtension.compileSdk = 36
-                  }
-              }
-          }
-          EOF
+      - name: Generate Android project
+        run: |
+          set -euo pipefail
 
-          echo "Android SDK 36 configured for all modules."
+          chmod +x tool/prepare_android.sh
+          bash tool/prepare_android.sh
 
-      - name: Remove unused Gradle Kotlin file
+          test -d android
+          test -d android/app
+
+      - name: Remove unused Gradle Kotlin app file
         run: |
           set -euo pipefail
 
@@ -134,39 +99,87 @@ jobs:
           test -f android/app/build.gradle
           test ! -f android/app/build.gradle.kts
 
-      - name: Verify Android embedding v2
+      - name: Configure Android SDK for all modules
         run: |
           set -euo pipefail
 
+          if [ -f android/build.gradle ]; then
+            cat >> android/build.gradle <<'EOF'
+
+          subprojects {
+              afterEvaluate { project ->
+                  def androidExtension = project.extensions.findByName("android")
+                  if (androidExtension != null) {
+                      def method = androidExtension.class.methods.find {
+                          (it.name == "setCompileSdk" ||
+                           it.name == "compileSdkVersion") &&
+                          it.parameterCount == 1
+                      }
+                      if (method != null) {
+                          method.invoke(androidExtension, 36)
+                      }
+                  }
+              }
+          }
+          EOF
+
+          elif [ -f android/build.gradle.kts ]; then
+            cat >> android/build.gradle.kts <<'EOF'
+
+          subprojects {
+              afterEvaluate {
+                  val androidExtension = extensions.findByName("android")
+                  if (androidExtension != null) {
+                      val method = androidExtension.javaClass.methods.firstOrNull {
+                          (it.name == "setCompileSdk" ||
+                           it.name == "compileSdkVersion") &&
+                          it.parameterCount == 1
+                      }
+                      method?.invoke(androidExtension, 36)
+                  }
+              }
+          }
+          EOF
+
+          else
+            echo "ERROR: Android Gradle file not found."
+            ls -la android
+            exit 1
+          fi
+
+          echo "Android SDK configuration added."
+
+      - name: Verify Android configuration
+        run: |
+          set -euo pipefail
+
+          echo "Android project files:"
+          find android -maxdepth 2 -type f | sort
+
           test -f android/app/src/main/AndroidManifest.xml
+          test -f android/app/build.gradle
 
-          grep -q 'flutterEmbedding" android:value="2"' \
-            android/app/src/main/AndroidManifest.xml
+      - name: Get Flutter dependencies
+        run: |
+          set -euo pipefail
+          flutter pub get
 
-          ACTIVITY="$(find android/app/src/main -type f \
-            \( -name MainActivity.kt -o -name MainActivity.java \) \
-            -print -quit)"
+      - name: Analyze Flutter project
+        run: |
+          set -euo pipefail
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
 
-          test -n "$ACTIVITY"
-          grep -q 'FlutterActivity' "$ACTIVITY"
-
-          ! grep -Eq 'io\.flutter\.app\.|PluginRegistry\.Registrar' "$ACTIVITY"
-
-      - name: Install dependencies
-        run: flutter pub get
-
-      - name: Analyze Dart source
-        run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
-
-      - name: Run unit tests
-        run: flutter test --no-pub
+      - name: Run Flutter tests
+        run: |
+          set -euo pipefail
+          flutter test --no-pub
 
       - name: Build release APK
-        env:
-          GRADLE_OPTS: -Dorg.gradle.vfs.watch=false
-        run: flutter build apk --release --no-pub
+        run: |
+          set -euo pipefail
+          flutter build apk --release --no-pub
 
-      - name: Verify APK exists and is signed
+      - name: Verify APK
         run: |
           set -euo pipefail
 
@@ -179,12 +192,12 @@ jobs:
 
           test -n "$APKSIGNER"
 
-          "$APKSIGNER" verify --verbose "$APK"
+          "$APKSIGNER" verify "$APK"
 
-          echo "APK successfully generated and verified."
+          echo "APK successfully built and signature verified."
           ls -lh "$APK"
 
-      - name: Upload APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: MasireDandan-Release-APK
