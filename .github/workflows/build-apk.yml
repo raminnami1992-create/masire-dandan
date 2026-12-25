@@ -16,10 +16,11 @@ jobs:
     timeout-minutes: 45
 
     steps:
+      # 1. Download repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Extract Flutter source code from ZIP
+      # 2. Extract Flutter source from ZIP
       - name: Extract Flutter source
         run: |
           set -euo pipefail
@@ -45,7 +46,7 @@ jobs:
 
           PROJECT_DIR="$(dirname "$PUBSPEC")"
 
-          echo "Flutter project found at: $PROJECT_DIR"
+          echo "Flutter project found: $PROJECT_DIR"
 
           for item in \
             pubspec.yaml \
@@ -62,12 +63,10 @@ jobs:
 
           echo "Flutter source extracted successfully."
 
-      # Verify source files
+      # 3. Verify source files
       - name: Verify source files
         run: |
           set -euo pipefail
-
-          echo "Checking repository files..."
 
           for file in \
             pubspec.yaml \
@@ -85,31 +84,56 @@ jobs:
             fi
           done
 
-      # Install Java
+      # 4. Set Android compile SDK to 36
+      - name: Set Android compile SDK
+        run: |
+          set -euo pipefail
+
+          sed -i \
+            's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' \
+            tool/android/app_build.gradle
+
+          grep -q 'compileSdk = 36' tool/android/app_build.gradle
+
+          echo "Android compileSdk set to 36."
+
+      # 5. Setup Java
       - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      # Install Flutter
+      # 6. Setup Flutter
       - name: Setup Flutter stable
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      # Show versions
+      # 7. Show versions
       - name: Show toolchain versions
         run: |
           flutter --version
           java -version
 
-      # Generate Android project
+      # 8. Generate Android project
       - name: Generate Android embedding v2 project
         run: bash tool/prepare_android.sh
 
-      # Verify Android project
+      # 9. Remove conflicting Gradle Kotlin file
+      - name: Remove unused Gradle Kotlin file
+        run: |
+          set -euo pipefail
+
+          rm -f android/app/build.gradle.kts
+
+          test -f android/app/build.gradle
+          test ! -f android/app/build.gradle.kts
+
+          echo "Gradle configuration checked."
+
+      # 10. Verify Android embedding v2
       - name: Verify Android embedding v2
         run: |
           set -euo pipefail
@@ -129,43 +153,52 @@ jobs:
 
           ! grep -Eq 'io\.flutter\.app\.|PluginRegistry\.Registrar' "$ACTIVITY"
 
-      # Install dependencies
+          echo "Android embedding v2 verified."
+
+      # 11. Install dependencies
       - name: Install dependencies
         run: flutter pub get
 
-      # Analyze source
+      # 12. Analyze Dart source
       - name: Analyze Dart source
         run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
 
-      # Run tests
+      # 13. Run unit tests
       - name: Run unit tests
         run: flutter test --no-pub
 
-      # Build APK
+      # 14. Build release APK
       - name: Build release APK
         env:
           GRADLE_OPTS: -Dorg.gradle.vfs.watch=false
         run: flutter build apk --release --no-pub
 
-      # Verify APK
+      # 15. Verify APK
       - name: Verify APK exists and is signed
         run: |
           set -euo pipefail
 
           APK="build/app/outputs/flutter-apk/app-release.apk"
 
-          test -s "$APK"
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK was not generated."
+            exit 1
+          fi
 
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" \
             -name apksigner -type f | sort -V | tail -n 1)"
 
-          test -n "$APKSIGNER"
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found."
+            exit 1
+          fi
 
           "$APKSIGNER" verify --verbose "$APK"
 
+          echo "APK successfully generated and verified."
           ls -lh "$APK"
 
-      # Upload APK
+      # 16. Upload APK
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
