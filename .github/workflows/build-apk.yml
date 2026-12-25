@@ -1,4 +1,3 @@
-
 name: Build Masire Dandan APK
 
 on:
@@ -10,239 +9,84 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: masire-dandan-apk-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
     name: Build Android Release APK
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
 
     steps:
-      # 1. دریافت فایل‌های مخزن
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. استخراج و بررسی سورس نسخه ۷
-      - name: Extract and verify V7 source
-        shell: bash
+      - name: Verify source files
         run: |
           set -euo pipefail
+          test -f pubspec.yaml
+          test -f lib/main.dart
+          test -f lib/services/database.dart
+          test -f tool/prepare_android.sh
+          test -f tool/android/app_build.gradle
+          test -f tool/android/AndroidManifest.xml
 
-          ZIP="MasireDandan_SOURCE_v7_GOOGLE_DRIVE.zip"
-
-          if [ ! -s "$ZIP" ]; then
-            echo "ERROR: Version 7 ZIP archive was not found."
-            echo "Repository files:"
-            ls -la
-            exit 1
-          fi
-
-          mkdir -p source-v7
-          unzip -q "$ZIP" -d source-v7
-
-          SOURCE_DIR=""
-
-          while IFS= read -r -d '' file; do
-            candidate="${file%/pubspec.yaml}"
-
-            if [ -f "$candidate/lib/main.dart" ] &&
-               [ -f "$candidate/lib/services/database.dart" ] &&
-               [ -f "$candidate/lib/services/drive_backup.dart" ] &&
-               [ -f "$candidate/tool/prepare_android.sh" ] &&
-               [ -f "$candidate/tool/android/app_build.gradle" ] &&
-               [ -f "$candidate/tool/android/AndroidManifest.xml" ] &&
-               [ -f "$candidate/test/review_schedule_test.dart" ]; then
-              SOURCE_DIR="$candidate"
-              break
-            fi
-          done < <(find source-v7 -type f -name pubspec.yaml -print0)
-
-          if [ -z "$SOURCE_DIR" ]; then
-            echo "ERROR: Required Version 7 source files are missing."
-            find source-v7 -maxdepth 6 -type f | sort
-            exit 1
-          fi
-
-          echo "Version 7 source found: $SOURCE_DIR"
-
-          # کپی سورس بدون جایگزین کردن Workflow مخزن
-          rsync -a --exclude='.github' "$SOURCE_DIR"/ ./
-
-          # بررسی فایل‌های ضروری
-          test -s pubspec.yaml
-          test -s lib/main.dart
-          test -s lib/services/database.dart
-          test -s lib/services/drive_backup.dart
-          test -s tool/prepare_android.sh
-          test -s tool/android/app_build.gradle
-          test -s tool/android/AndroidManifest.xml
-          test -s test/review_schedule_test.dart
-
-          echo "Version 7 source extracted and verified."
-
-      # 3. نصب Java 21 برای رفع خطای Android Lint
       - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      # 4. نصب Flutter
       - name: Setup Flutter stable
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      # 5. بررسی نسخه ابزارها
       - name: Show toolchain versions
         run: |
           flutter --version
-          dart --version
           java -version
 
-      # 6. ساخت پروژه استاندارد Android
-      - name: Generate Android project
-        shell: bash
+      - name: Generate Android embedding v2 project
+        run: bash tool/prepare_android.sh
+
+      - name: Verify Android embedding v2
         run: |
           set -euo pipefail
-
-          bash tool/prepare_android.sh
-
-          test -s android/app/build.gradle
-
-          # فایل Kotlin تولیدشده اضافی است؛ تنظیم سفارشی ما Groovy است.
-          rm -f android/app/build.gradle.kts
-
-          echo "Android project generated."
-
-      # 7. بررسی تنظیمات Android
-      - name: Verify Android configuration
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-
-          test -s "$MANIFEST"
-
-          grep -q 'flutterEmbedding" android:value="2"' "$MANIFEST"
-
-          grep -q 'android.permission.INTERNET' "$MANIFEST"
-
-          ACTIVITY="$(find android/app/src/main -type f \
-            \( -name MainActivity.kt -o -name MainActivity.java \) \
-            -print -quit)"
-
-          if [ -z "$ACTIVITY" ]; then
-            echo "ERROR: MainActivity was not generated."
-            exit 1
-          fi
-
+          test -f android/app/src/main/AndroidManifest.xml
+          grep -q 'flutterEmbedding" android:value="2"' android/app/src/main/AndroidManifest.xml
+          ACTIVITY="$(find android/app/src/main -type f \( -name MainActivity.kt -o -name MainActivity.java \) -print -quit)"
+          test -n "$ACTIVITY"
           grep -q 'FlutterActivity' "$ACTIVITY"
+          ! grep -Eq 'io\.flutter\.app\.|PluginRegistry\.Registrar' "$ACTIVITY"
 
-          if grep -Eq 'io\.flutter\.app\.|PluginRegistry\.Registrar' "$ACTIVITY"; then
-            echo "ERROR: Legacy Android embedding code detected."
-            exit 1
-          fi
+      - name: Install dependencies
+        run: flutter pub get
 
-          echo "Android configuration verified."
-
-      # 8. کش Gradle
-      - name: Cache Gradle
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-${{ runner.os }}-
-
-      # 9. دریافت وابستگی‌های Flutter
-      - name: Install Flutter dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          for attempt in 1 2 3; do
-            echo "Flutter pub get attempt $attempt of 3"
-
-            if flutter pub get; then
-              echo "Dependencies installed successfully."
-              exit 0
-            fi
-
-            if [ "$attempt" -lt 3 ]; then
-              echo "Retrying in 15 seconds..."
-              sleep 15
-            fi
-          done
-
-          echo "ERROR: Could not install Flutter dependencies."
-          exit 1
-
-      # 10. بررسی کد Dart
       - name: Analyze Dart source
         run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
 
-      # 11. اجرای تست‌ها
       - name: Run unit tests
         run: flutter test --no-pub
 
-      # 12. ساخت APK نسخه Release
       - name: Build release APK
-        shell: bash
         env:
           GRADLE_OPTS: -Dorg.gradle.vfs.watch=false
+        run: flutter build apk --release --no-pub
+
+      - name: Verify APK exists and is signed
         run: |
           set -euo pipefail
-
-          flutter build apk --release --no-pub
-
-          echo "APK build completed."
-
-      # 13. بررسی APK
-      - name: Verify APK
-        shell: bash
-        run: |
-          set -euo pipefail
-
           APK="build/app/outputs/flutter-apk/app-release.apk"
-
-          if [ ! -s "$APK" ]; then
-            echo "ERROR: APK file was not created."
-            exit 1
-          fi
-
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-
-          if [ -z "$SDK" ]; then
-            echo "ERROR: Android SDK path was not found."
-            exit 1
-          fi
-
-          APKSIGNER="$(find "$SDK/build-tools" \
-            -type f -name apksigner | sort -V | tail -n 1)"
-
-          if [ -z "$APKSIGNER" ]; then
-            echo "ERROR: apksigner was not found."
-            exit 1
-          fi
-
+          test -s "$APK"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          test -n "$APKSIGNER"
           "$APKSIGNER" verify --verbose "$APK"
-
-          echo "APK verified successfully."
           ls -lh "$APK"
 
-      # 14. انتشار فایل APK برای دانلود
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MasireDandan-Version-7-APK
+          name: MasireDandan-Release-APK
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
