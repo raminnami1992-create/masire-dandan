@@ -24,13 +24,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate and verify V6 source
+      - name: Extract and verify V6 source
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "Repository contents:"
-          ls -la
+          ZIP="MasireDandan_SOURCE_v6_PERSIAN_TIME_CHART.zip"
+
+          if [ ! -s "$ZIP" ]; then
+            echo "ERROR: V6 ZIP archive not found."
+            ls -la
+            exit 1
+          fi
+
+          mkdir -p source-v6
+          unzip -q "$ZIP" -d source-v6
+
+          echo "Searching extracted source..."
 
           SOURCE_DIR=""
 
@@ -46,20 +56,17 @@ jobs:
               SOURCE_DIR="$candidate"
               break
             fi
-          done < <(find . -maxdepth 6 -type f -name pubspec.yaml)
+          done < <(find source-v6 -type f -name pubspec.yaml)
 
           if [ -z "$SOURCE_DIR" ]; then
-            echo "ERROR: Complete V6 source folder was not found."
-            echo "Files found:"
-            find . -maxdepth 6 -type f | sort
+            echo "ERROR: Required V6 files are missing."
+            find source-v6 -maxdepth 6 -type f | sort
             exit 1
           fi
 
-          echo "Source folder found: $SOURCE_DIR"
+          echo "Source found: $SOURCE_DIR"
 
-          if [ "$SOURCE_DIR" != "." ]; then
-            cp -a "$SOURCE_DIR"/. .
-          fi
+          cp -a "$SOURCE_DIR"/. .
 
           test -s pubspec.yaml
           test -s lib/main.dart
@@ -69,7 +76,7 @@ jobs:
           test -s tool/android/AndroidManifest.xml
           test -s test/review_schedule_test.dart
 
-          echo "V6 source files verified."
+          echo "V6 source extracted and verified."
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -128,7 +135,7 @@ jobs:
             fi
 
             if [ "$attempt" -lt 3 ]; then
-              echo "Download failed. Retrying..."
+              echo "Dependency download failed. Retrying..."
               sleep $((attempt * 30))
             fi
           done
