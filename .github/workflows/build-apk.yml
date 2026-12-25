@@ -14,16 +14,21 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. دریافت مخزن
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. استخراج سورس از ZIP
       - name: Extract Flutter source
         run: |
           set -euo pipefail
 
           ZIP_FILE="MasireDandan_SOURCE_v8_1_FIXED.zip"
 
-          test -f "$ZIP_FILE"
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: Source ZIP not found: $ZIP_FILE"
+            exit 1
+          fi
 
           mkdir -p extracted
           unzip -q "$ZIP_FILE" -d extracted
@@ -37,8 +42,9 @@ jobs:
 
           cp -a "$SOURCE_DIR"/. .
 
-          echo "Source extracted successfully."
+          echo "Flutter source extracted successfully."
 
+      # 3. بررسی فایل‌های اصلی سورس
       - name: Verify source files
         run: |
           set -euo pipefail
@@ -48,38 +54,62 @@ jobs:
           test -d tool
           test -f tool/prepare_android.sh
           test -f tool/android/app_build.gradle
+          test -f tool/android/AndroidManifest.xml
 
-          echo "Source files verified."
+          echo "All required source files exist."
 
+      # 4. نصب Java
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
+      # 5. نصب نسخه مشخص Flutter
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.50.4'
           cache: true
 
+      # 6. نمایش نسخه ابزارها
       - name: Show toolchain versions
         run: |
           set -euo pipefail
+
           java -version
           flutter --version
           dart --version
 
+      # 7. تنظیم compileSdk برنامه اصلی
       - name: Configure app compile SDK
         run: |
           set -euo pipefail
 
-          sed -i \
-            's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' \
-            tool/android/app_build.gradle
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
 
-          grep -n "compileSdk" tool/android/app_build.gradle
+          path = Path("tool/android/app_build.gradle")
+          content = path.read_text(encoding="utf-8")
 
+          updated, count = re.subn(
+              r'(?m)^(\s*compileSdk\s*=\s*)flutter\.compileSdkVersion\s*$',
+              r'\g<1>36',
+              content
+          )
+
+          if count != 1:
+              raise SystemExit(
+                  "ERROR: Could not find the expected compileSdk setting."
+              )
+
+          path.write_text(updated, encoding="utf-8")
+          print("Application compileSdk set to 36.")
+          PY
+
+      # 8. ساخت پوشه Android با ابزار رسمی Flutter
       - name: Generate Android project
         run: |
           set -euo pipefail
@@ -89,7 +119,11 @@ jobs:
 
           test -d android
           test -d android/app
+          test -f android/app/build.gradle
 
+          echo "Android project generated."
+
+      # 9. حذف فایل اضافی Gradle Kotlin در اپلیکیشن
       - name: Remove unused Gradle Kotlin app file
         run: |
           set -euo pipefail
@@ -99,146 +133,154 @@ jobs:
           test -f android/app/build.gradle
           test ! -f android/app/build.gradle.kts
 
-      - name: Configure Android SDK for all modules
+          echo "App Gradle configuration verified."
+
+      # 10. دریافت وابستگی‌های Flutter
+      - name: Get Flutter dependencies
         run: |
           set -euo pipefail
 
-          if [ -f android/build.gradle.kts ]; then
-            cat >> android/build.gradle.kts <<'EOF'
+          flutter pub get
 
-          subprojects {
-              plugins.withId("com.android.application") {
-                  val androidExtension = extensions.findByName("android")
-                  if (androidExtension != null) {
-                      val setter = androidExtension.javaClass.methods.firstOrNull {
-                          (it.name == "setCompileSdk" ||
-                           it.name == "setCompileSdkVersion") &&
-                          it.parameterCount == 1
-                      }
-                      if (setter != null) {
-                          setter.invoke(androidExtension, 36)
-                      } else {
-                          throw GradleException(
-                              "Cannot configure compileSdk for application module"
-                          )
-                      }
-                  }
-              }
+          test -f .dart_tool/package_config.json
 
-              plugins.withId("com.android.library") {
-                  val androidExtension = extensions.findByName("android")
-                  if (androidExtension != null) {
-                      val setter = androidExtension.javaClass.methods.firstOrNull {
-                          (it.name == "setCompileSdk" ||
-                           it.name == "setCompileSdkVersion") &&
-                          it.parameterCount == 1
-                      }
-                      if (setter != null) {
-                          setter.invoke(androidExtension, 36)
-                      } else {
-                          throw GradleException(
-                              "Cannot configure compileSdk for library module"
-                          )
-                      }
-                  }
-              }
-          }
-          EOF
+          echo "Flutter dependencies installed."
 
-          elif [ -f android/build.gradle ]; then
-            cat >> android/build.gradle <<'EOF'
+      # 11. اصلاح compileSdk افزونه‌های Android
+      - name: Fix Android plugins compile SDK
+        run: |
+          set -euo pipefail
 
-          subprojects {
-              plugins.withId("com.android.application") {
-                  def androidExtension = extensions.findByName("android")
-                  def setter = androidExtension?.class?.methods?.find {
-                      (it.name == "setCompileSdk" ||
-                       it.name == "setCompileSdkVersion") &&
-                      it.parameterCount == 1
-                  }
-                  if (setter != null) {
-                      setter.invoke(androidExtension, 36)
-                  } else {
-                      throw new GradleException(
-                          "Cannot configure application compileSdk"
-                      )
-                  }
-              }
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
 
-              plugins.withId("com.android.library") {
-                  def androidExtension = extensions.findByName("android")
-                  def setter = androidExtension?.class?.methods?.find {
-                      (it.name == "setCompileSdk" ||
-                       it.name == "setCompileSdkVersion") &&
-                      it.parameterCount == 1
-                  }
-                  if (setter != null) {
-                      setter.invoke(androidExtension, 36)
-                  } else {
-                      throw new GradleException(
-                          "Cannot configure library compileSdk"
-                      )
-                  }
-              }
-          }
-          EOF
+          pub_cache = Path(os.environ["PUB_CACHE"])
 
-          else
-            echo "ERROR: Android Gradle file not found."
-            ls -la android
-            exit 1
-          fi
+          if not pub_cache.exists():
+              raise SystemExit("ERROR: PUB_CACHE directory not found.")
 
-          echo "Android SDK 36 configuration added."
+          pattern = re.compile(
+              r'(?m)^([ \t]*compileSdk(?:Version)?[ \t]*(?:=[ \t]*)?\(?[ \t]*)(\d+)([ \t]*\)?[ \t]*(?://.*)?$)'
+          )
 
+          gradle_files = []
+
+          for path in pub_cache.rglob("build.gradle"):
+              if path.parent.name == "android":
+                  gradle_files.append(path)
+
+          for path in pub_cache.rglob("build.gradle.kts"):
+              if path.parent.name == "android":
+                  gradle_files.append(path)
+
+          if not gradle_files:
+              raise SystemExit("ERROR: No Android plugin Gradle files found.")
+
+          changed = 0
+
+          for path in gradle_files:
+              content = path.read_text(encoding="utf-8")
+
+              updated, count = pattern.subn(
+                  lambda match: match.group(1) + "36" + match.group(3),
+                  content
+              )
+
+              if count:
+                  path.write_text(updated, encoding="utf-8")
+                  changed += 1
+                  print(f"Updated: {path}")
+
+          file_picker_files = [
+              path for path in gradle_files
+              if "file_picker-" in str(path)
+          ]
+
+          if not file_picker_files:
+              raise SystemExit(
+                  "ERROR: file_picker Android Gradle file was not found."
+              )
+
+          for path in file_picker_files:
+              content = path.read_text(encoding="utf-8")
+
+              if not re.search(
+                  r'(?m)^\s*compileSdk(?:Version)?\s*(?:=\s*)?\(?\s*36\s*\)?',
+                  content
+              ):
+                  raise SystemExit(
+                      f"ERROR: file_picker compileSdk was not changed to 36: {path}"
+                  )
+
+          print(f"Android plugin Gradle files updated: {changed}")
+          print("file_picker compileSdk verified as 36.")
+          PY
+
+      # 12. بررسی تنظیمات Android
       - name: Verify Android configuration
         run: |
           set -euo pipefail
 
-          echo "Android project files:"
-          find android -maxdepth 2 -type f | sort
-
           test -f android/app/src/main/AndroidManifest.xml
           test -f android/app/build.gradle
+          test -f pubspec.yaml
 
-      - name: Get Flutter dependencies
-        run: |
-          set -euo pipefail
-          flutter pub get
+          echo "Android configuration verified."
 
+      # 13. بررسی کد Flutter
       - name: Analyze Flutter project
         run: |
           set -euo pipefail
-          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
 
+          flutter analyze \
+            --no-pub \
+            --no-fatal-infos \
+            --no-fatal-warnings
+
+      # 14. اجرای تست‌ها
       - name: Run Flutter tests
         run: |
           set -euo pipefail
+
           flutter test --no-pub
 
+      # 15. ساخت APK
       - name: Build release APK
         run: |
           set -euo pipefail
-          flutter build apk --release --no-pub
 
+          flutter build apk \
+            --release \
+            --no-pub
+
+      # 16. بررسی وجود و امضای APK
       - name: Verify APK
         run: |
           set -euo pipefail
 
           APK="build/app/outputs/flutter-apk/app-release.apk"
 
-          test -s "$APK"
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK file was not created."
+            exit 1
+          fi
 
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" \
             -name apksigner -type f | sort -V | tail -n 1)"
 
-          test -n "$APKSIGNER"
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found."
+            exit 1
+          fi
 
           "$APKSIGNER" verify "$APK"
 
-          echo "APK successfully built and signature verified."
+          echo "APK exists and signature verification passed."
           ls -lh "$APK"
 
+      # 17. ذخیره APK برای دانلود
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
