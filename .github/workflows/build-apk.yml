@@ -19,7 +19,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Extract Flutter project
-        run: unzip -o -q MasireDandan_Android_Release_Source_FIXED.zip -d .
+        run: unzip -o -q MasireDandan_Android_Release_Source.zip -d .
 
       - name: Setup Java
         uses: actions/setup-java@v4
