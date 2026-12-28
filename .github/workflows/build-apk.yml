@@ -1,3 +1,4 @@
+
 name: Build Masire Dandan APK 8.6.1
 
 on:
@@ -215,12 +216,6 @@ jobs:
 
           source = gradle_file.read_text(encoding='utf-8')
 
-          # Supports:
-          # compileSdk 34
-          # compileSdkVersion 34
-          # compileSdk = 34
-          # compileSdkVersion flutter.compileSdkVersion
-
           pattern = re.compile(
               r'(?m)^([ \t]*)compileSdk(?:Version)?[ \t]*(?:=[ \t]*)?[^\r\n]+'
           )
@@ -254,10 +249,34 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
 
+      - name: Prepare persistent release keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+
+          test -n "$ANDROID_KEYSTORE_BASE64" || {
+            echo "Missing ANDROID_KEYSTORE_BASE64 secret" >&2
+            exit 1
+          }
+
+          KEYSTORE_PATH="$RUNNER_TEMP/masiredandan-release.p12"
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+
+          test -s "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+
+          echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+
       - name: Build release APK
         working-directory: ${{ env.PROJECT_DIR }}
         env:
           GRADLE_OPTS: -Dorg.gradle.vfs.watch=false
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: flutter build apk --release --no-pub
 
       - name: Verify sqflite plugin registration
