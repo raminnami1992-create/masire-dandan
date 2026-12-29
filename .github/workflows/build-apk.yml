@@ -91,6 +91,39 @@ jobs:
           test -d "$ANDROID_HOME/platforms/android-36"
           test -d "$ANDROID_HOME/build-tools/36.0.0"
 
+      - name: Install Android NDK with retry
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          NDK_VERSION=28.2.13676358
+          NDK_PATH="$ANDROID_HOME/ndk/$NDK_VERSION"
+
+          for attempt in 1 2 3; do
+            echo "Installing Android NDK $NDK_VERSION (attempt $attempt/3)..."
+
+            if sdkmanager --install "ndk;$NDK_VERSION"; then
+              if test -s "$NDK_PATH/source.properties" && \
+                 grep -q "Pkg.Revision = $NDK_VERSION" "$NDK_PATH/source.properties"; then
+                echo "Android NDK $NDK_VERSION installed and verified."
+                exit 0
+              fi
+              echo "NDK installation completed but verification failed." >&2
+            fi
+
+            echo "NDK installation attempt $attempt failed; clearing incomplete files." >&2
+            rm -rf "$NDK_PATH"
+
+            if test -d "$ANDROID_HOME/.temp"; then
+              find "$ANDROID_HOME/.temp" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+            fi
+
+            sleep $((attempt * 10))
+          done
+
+          echo "Unable to install Android NDK $NDK_VERSION after 3 attempts." >&2
+          exit 1
+
       - name: Show build tool versions
         shell: bash
         run: |
@@ -242,7 +275,6 @@ jobs:
 
           print(f'Successfully updated {gradle_file}')
           print(f'Updated {count} compileSdk declaration(s) to API 36')
-
           PYCODE
 
       - name: Analyze Dart source
